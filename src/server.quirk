@@ -6,12 +6,12 @@ use fs
 use sys
 use process
 use lsp
-from .symbols use { Symbol, parse_symbols, own, resolve, signature, docstring, same_file }
+from .symbols use { Symbol, parse_symbols, parse_usages, own, resolve, signature, docstring, same_file }
 from .complete use { complete }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 
-VERSION := "0.5.1"
+VERSION := "0.6.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -24,6 +24,7 @@ struct QuirkServer {
     docs: Map
     _symbols: Map
     _good: Map               // uri -> the last Symbols of a version that compiled (while one doesn't: half typed)
+    _usages: Map             // uri -> [the text, its uses (parse_usages), null when that text didn't compile]
     root: String             // the folder the client opened ("" if it didn't say)
     check: Bool              // publish the compiler's diagnostics (initializationOptions "diagnostics": false: not)
     _dirty: Map              // uri -> true: changed since it was last checked
@@ -34,6 +35,7 @@ struct QuirkServer {
         self.docs = {}
         self._symbols = {}
         self._good = {}
+        self._usages = {}
         self.root = ""
         self.check = true
         self._dirty = {}
@@ -160,6 +162,8 @@ struct QuirkServer {
             r := process.run([self.quirk, "--symbols-json", "--stdin-source", path], input=text != "" ? text : "\n",
                              cwd=fs.dirname(path), timeout_ms=15000)
             found = parse_symbols(r.stdout, path, text)
+            compiled := own(found, path).length() > 0
+            self._usages[uri] = [text, compiled ? parse_usages(r.stdout, path) : null]
         } catch (e: Exception) {
             self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
         }
@@ -332,7 +336,23 @@ struct QuirkServer {
             }
         }
         return find_uses(decl, files, fn(path) { return self.symbols(self._uri_for(String(path))) },
-                         fn(path) { return self._lines_of(String(path)) })
+                         fn(path) { return self._lines_of(String(path)) },
+                         fn(path) { return self.usages(self._uri_for(String(path))) })
+    }
+
+    ---
+    The compiler's uses of names in the file at `uri` (7.82.0+), for its
+    current text; null when there are none to go by (an older compiler, or
+    a text that doesn't compile: its places may have moved) — then the text
+    is searched.
+    ---
+    define usages(self, uri: String) -> Any {
+        self.symbols(uri)                                   // (asks the compiler if the text changed)
+        if not self._usages.has(uri) { return null }
+        kept: List = self._usages[uri]
+        if String(kept[0]) != self.text_of(uri) or kept[1] == null { return null }
+        list: List = kept[1]
+        return list.length() > 0 ? list : null
     }
 
     // The uri a file is known by: an open one's as the client sent it, else made from its path.

@@ -276,3 +276,33 @@ define test_diagnostics() -> void {
     c2.notify("exit", null)
     c2.close()
 }
+
+// With Quirk 7.82.0+ the compiler says where each name is used: a use
+// inside a string's ${...} is found too (the text search leaves strings out).
+define test_references_inside_interpolation() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    path := String(s[2])
+    text := "define greet(name: String) -> String {\n    return \"hello \${name}!\"\n}\n"
+    fs.write_text(path, text)
+    _ask(c, "initialize", {"processId": null, "rootUri": "file://" + fs.dirname(path), "capabilities": {}})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": text}})
+    places := _places(_ask(c, "textDocument/references", _at(uri, 0, 14)))
+    if places.length() == 1 {                                      // (an older compiler: only the declaration)
+        _ask(c, "shutdown", null)
+        c.notify("exit", null)
+        c.close()
+        return
+    }
+    test.assert_eq(places, ["m.qk:0:13", "m.qk:1:20"])
+    params := _at(uri, 0, 14)
+    params["newName"] = "who"
+    we: Map = _ask(c, "textDocument/rename", params)
+    changes: Map = we["changes"]
+    edits: List = changes[uri]
+    test.assert_eq(edits.length(), 2)
+    _ask(c, "shutdown", null)
+    c.notify("exit", null)
+    c.close()
+}

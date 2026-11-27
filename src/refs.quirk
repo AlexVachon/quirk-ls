@@ -123,12 +123,20 @@ The places `decl` is used (its own too): [path, line, col] lists. `files`
 are the Quirk files to search (a local's: only its own); `symbols_of(path)`
 and `lines_of(path)` give a file's symbols and lines.
 ---
-define find_uses(decl: Symbol, files: List, symbols_of: Callable, lines_of: Callable) -> List {
+define find_uses(decl: Symbol, files: List, symbols_of: Callable, lines_of: Callable, usages_of: Callable = null) -> List {
     out := []
     member := decl.kind == "field" or decl.kind == "method"
     local := decl.kind == "variable" or decl.kind == "parameter"
     for f in files {
         path := String(f)
+        // The compiler's own table of uses (7.82.0+), where there is one.
+        if usages_of != null {
+            got := usages_of(path)
+            if got != null {
+                out.append_all(_exact_uses(decl, path, got, symbols_of(path), lines_of(path)))
+                continue
+            }
+        }
         lines: List = lines_of(path)
         code := code_lines(lines)
         syms: List = symbols_of(path)
@@ -165,6 +173,82 @@ define find_uses(decl: Symbol, files: List, symbols_of: Callable, lines_of: Call
         }
     }
     return out
+}
+
+---
+`decl`'s uses in the file at `path` from the compiler's usage table
+(`usages`: parse_usages'), plus its declaration and the file's import
+lines that name it (`from m use { helper }`: not a use the compiler lists).
+---
+define _exact_uses(decl: Symbol, path: String, usages: List, syms: List, lines: List) -> List {
+    out := []
+    seen := {}
+    member := decl.kind == "field" or decl.kind == "method"
+    local := decl.kind == "variable" or decl.kind == "parameter"
+    first := 0
+    last := 1000000000
+    if local {
+        if not same_file(path, decl.path) { return out }
+        r := local_range(syms, decl)
+        first = r[0]
+        last = Int(r[1]) - 1
+    }
+    if same_file(path, decl.path) {
+        at := decl_col(decl, lines)
+        if at >= 0 { _add_place(out, seen, path, decl.line, at) }
+    }
+    for x in usages {
+        u: Symbol = x
+        if u.name != decl.name or not same_file(u.path, path) { continue }   // (an import's own uses: its file's)
+        ok := false
+        if local {
+            ok = u.kind == "local" and u.scope == decl.scope and u.line >= first and u.line <= last
+        } elif member {
+            ok = u.kind == "member" and u.type_name == decl.scope
+        } else {
+            ok = u.kind == "module" and same_symbol(resolve(syms, path, decl.name, u.line, false), decl)
+        }
+        if ok { _add_place(out, seen, path, u.line, u.col) }
+    }
+    if not local and not member {
+        code := code_lines(lines)
+        for i: Int in 0..lines.length() {
+            t := String(lines[i]).trim()
+            if not (t.startswith("from ") or t.startswith("use ")) { continue }
+            for w in words_in(String(code[i]), decl.name) {
+                hit: List = w
+                col: Int = hit[0]
+                if same_symbol(resolve(syms, path, decl.name, i, false), decl) { _add_place(out, seen, path, i, col) }
+            }
+        }
+    }
+    return out
+}
+
+---
+Where `decl`'s name is on its line of `lines`: its column when the name is
+there (a struct, a function, a variable), else where the name is first a
+word on that line — a parameter's place is its function's, so after the
+"(" (-1 when it isn't on the line).
+---
+define decl_col(decl: Symbol, lines: List) -> Int {
+    if decl.line < 0 or decl.line >= lines.length() { return -1 }
+    code := String(code_lines([lines[decl.line]])[0])
+    if decl.col >= 0 and decl.col + decl.name.length() <= code.length() and code.substring(decl.col, decl.col + decl.name.length()) == decl.name { return decl.col }
+    open := decl.kind == "parameter" ? code.find("(") : -1
+    for w in words_in(code, decl.name) {
+        hit: List = w
+        col: Int = hit[0]
+        if col > open { return col }
+    }
+    return -1
+}
+
+define _add_place(out: List, seen: Map, path: String, line: Int, col: Int) -> void {
+    key := String(line) + ":" + String(col)
+    if seen.has(key) { return }
+    seen[key] = true
+    out.append([path, line, col])
 }
 
 define _min(a: Int, b: Int) -> Int {

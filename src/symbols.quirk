@@ -206,3 +206,29 @@ define docstring(lines: List, line: Int) -> String {
     }
     return "\n".join(out)
 }
+
+---
+The uses of names in the compiler's `--symbols-json` output (Quirk
+7.82.0+), as Symbols: `kind` "local" / "module" / "member" (what the name
+refers to: a local of the function `scope`, a top-level name, a field or
+method of the struct `type_name`), at the name's own place. An older
+compiler's (no `ref`) are left out: then there are none.
+---
+define parse_usages(out: String, path: String) -> List {
+    dir := fs.dirname(path)
+    result := []
+    for x in out.split("\n") {
+        line := String(x).trim()
+        if not line.startswith("{\"kind\":\"usage\"") { continue }
+        m: Map = json.loads(line)
+        if not m.has("ref") { continue }
+        file := m.has("file") ? String(m["file"]) : path
+        if not file.startswith("/") and not (file.length() > 1 and file[1] == ":") { file = fs.join(dir, file) }
+        l: Int = m["line"]
+        c: Int = m["col"]
+        owner := m.has("owner") ? String(m["owner"]) : ""
+        result.append(Symbol(String(m["ref"]), String(m["name"]), String(m["scope"]), file, l - 1, c - 1, owner))
+    }
+    return result
+}
+

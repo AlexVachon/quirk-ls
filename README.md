@@ -20,13 +20,15 @@ unsaved text on its stdin), asked again only when a file changed:
   While a line is half typed (`p.` doesn't compile), the last version that
   compiled stands in.
 - **References** and **rename**: where a declaration's name is used — a
-  local or parameter in its function, a field or method after a `.` on a
-  value of its struct (and `self.` in its methods), a top-level name in
-  every Quirk file of the folder (an import line too). The text is searched
-  with strings, comments and docstrings left out, and a use counts when the
-  name means that same declaration there (two functions' `n` are two
-  names). Rename refuses a keyword, a non-name, and a name declared outside
-  the folder (the stdlib's).
+  local or parameter in its function, a field or method of its struct
+  (`self.x` too), a top-level name in every Quirk file of the folder (an
+  import line too). With Quirk 7.82.0+ the compiler says where each name
+  is used and what it means (`--symbols-json`'s usage table: a use inside
+  a string's `${...}` too); with an older one, or a file that doesn't
+  compile right now, the text is searched instead (strings, comments and
+  docstrings left out) and a use counts when the name means that same
+  declaration there. Rename refuses a keyword, a non-name, and a name
+  declared outside the folder (the stdlib's).
 - **Diagnostics**: what `quirk --check` finds in each open file (its
   unsaved text), published after a change — a burst of edits is checked
   once — and cleared when the file closes; each over the name it points
