@@ -27,6 +27,11 @@ unsaved text on its stdin), asked again only when a file changed:
   name means that same declaration there (two functions' `n` are two
   names). Rename refuses a keyword, a non-name, and a name declared outside
   the folder (the stdlib's).
+- **Diagnostics**: what `quirk --check` finds in each open file (its
+  unsaved text), published after a change — a burst of edits is checked
+  once — and cleared when the file closes; each over the name it points
+  at, with the compiler's code (Q0100). `initializationOptions:
+  {"diagnostics": false}` turns them off (a client that checks itself).
 
 A name means the local variable or parameter of the function it's in (the
 nearest one above), else a top-level declaration of the file, else an
@@ -39,7 +44,7 @@ quirk run /path/to/quirk-ls/main.qk
 ```
 
 It asks `$QUIRK_HOME/bin/quirk`, else `quirk` from PATH. Needs Quirk 7.80.0
-(`File.read_some`) and the `lsp` library 0.2.0 (`lsp.Connection`).
+(`File.read_some`) and the `lsp` library 0.2.0 (`lsp.Connection`, 0.2.1 for `on_idle`).
 
 In Quirk IDE: copy [editors/quirk-ide.toml](editors/quirk-ide.toml) to
 `~/.quirk-ide/languages/quirk.toml` and set the path.

@@ -1,0 +1,50 @@
+// Diagnostics: what the compiler finds wrong in a file (quirk --check
+// --diagnostics-json, its unsaved text on stdin), as LSP Diagnostics.
+use fs
+use encoding.json
+from .symbols use { same_file }
+
+---
+The compiler's `--diagnostics-json` output for the file at `path` (its
+text `text`) as LSP Diagnostics: that file's only (an import's are its
+own), each over the name (or character) it points at. Severity 1 error,
+2 warning, 3 info; `code` the compiler's (Q0209); `source` "quirk".
+---
+define diagnostics_of(out: String, path: String, text: String) -> List {
+    dir := fs.dirname(path)
+    lines := text.split("\n")
+    found := []
+    for x in out.split("\n") {
+        l := String(x).trim()
+        if not l.startswith("{") { continue }
+        m: Map = json.loads(l)
+        if not m.has("level") or not m.has("msg") { continue }
+        file := m.has("path") ? String(m["path"]) : path
+        if not file.startswith("/") and not (file.length() > 1 and file[1] == ":") { file = fs.join(dir, file) }
+        if not same_file(file, path) { continue }
+        line: Int = m.has("line") ? m["line"] : 1
+        col: Int = m.has("col") ? m["col"] : 1
+        line = line - 1
+        col = col - 1
+        if line < 0 { line = 0 }
+        if col < 0 { col = 0 }
+        end := col + 1
+        if line < lines.length() {
+            t := String(lines[line])
+            e := col
+            while e < t.length() and _name_char(t[e]) { e = e + 1 }
+            if e > col { end = e }
+        }
+        level := String(m["level"])
+        severity := level == "error" ? 1 : (level == "warning" ? 2 : 3)
+        d := {"range": {"start": {"line": line, "character": col}, "end": {"line": line, "character": end}},
+              "severity": severity, "source": "quirk", "message": String(m["msg"])}
+        if m.has("code") and m["code"] != null { d["code"] = String(m["code"]) }
+        found.append(d)
+    }
+    return found
+}
+
+define _name_char(c: String) -> Bool {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+}
