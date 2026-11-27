@@ -95,3 +95,51 @@ define test_hover_definition_outline() -> void {
     c.notify("exit", null)
     c.close()
 }
+
+define _labels(r: Any) -> List {
+    m: Map = r
+    out := []
+    for x in m["items"] as List {
+        it: Map = x
+        out.append(String(it["label"]))
+    }
+    return out
+}
+
+// Completion: a value's members after "." (while the line is half typed
+// too), self's, a String's (extern methods), the names in reach.
+define test_completion() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    path := String(s[2])
+    answer: Map = _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    caps: Map = answer["capabilities"]
+    cp: Map = caps["completionProvider"]
+    test.assert_eq(cp["triggerCharacters"], ["."])
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": SAMPLE}})
+    _ask(c, "textDocument/hover", _at(uri, 0, 8))               // (the first answer: it has compiled once)
+    // "p." with the line half typed: the text doesn't compile; Point's members still come.
+    half := SAMPLE.replace("    return p.twice()", "    return p.")
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": half}]})
+    test.assert_eq(_labels(_ask(c, "textDocument/completion", _at(uri, 13, 13))), ["x", "twice"])
+    // self. in a method.
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": SAMPLE}]})
+    test.assert_eq(_labels(_ask(c, "textDocument/completion", _at(uri, 5, 44))), ["x", "twice"])
+    // The names in reach in helper: its local and parameter first, the file's names, keywords.
+    names := _labels(_ask(c, "textDocument/completion", _at(uri, 13, 4)))
+    test.assert_eq(names[0:4], ["n", "p", "Point", "helper"])          // (in the order declared)
+    test.assert_true(names.count("return") == 1 and names.count("main") == 1)
+    test.assert_eq(names.count("_set_ref"), 0)                   // (an import's private names: not)
+    // A String's methods (extern ones: in its source, not in --symbols-json).
+    other := "file://" + fs.join(fs.dirname(path), "s.qk")
+    text := "define f() -> void {\n    s := \"abc\"\n    print(s.upper())\n}\n"
+    fs.write_text(fs.join(fs.dirname(path), "s.qk"), text)
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": other, "languageId": "quirk", "version": 1, "text": text}})
+    got := _labels(_ask(c, "textDocument/completion", _at(other, 2, 12)))
+    test.assert_true(got.count("upper") == 1 and got.count("split") == 1 and got.count("length") == 1)
+    _ask(c, "shutdown", null)
+    c.notify("exit", null)
+    c.close()
+}

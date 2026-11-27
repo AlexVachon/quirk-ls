@@ -7,8 +7,9 @@ use sys
 use process
 use lsp
 from .symbols use { Symbol, parse_symbols, own, resolve, signature, docstring, same_file }
+from .complete use { complete }
 
-VERSION := "0.1.0"
+VERSION := "0.2.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -20,12 +21,14 @@ struct QuirkServer {
     quirk: String
     docs: Map
     _symbols: Map
+    _good: Map               // uri -> the last Symbols of a version that compiled (while one doesn't: half typed)
 
     define __init(self) -> void {
         self.conn = lsp.Connection()
         self.quirk = compiler()
         self.docs = {}
         self._symbols = {}
+        self._good = {}
         self.conn.on_request = fn(method, params) { return self.request(String(method), params) }
         self.conn.on_notification = fn(method, params) { self.notification(String(method), params) }
     }
@@ -40,6 +43,7 @@ struct QuirkServer {
         if method == "textDocument/hover" { return self.hover(p) }
         if method == "textDocument/definition" { return self.definition(p) }
         if method == "textDocument/documentSymbol" { return self.document_symbols(p) }
+        if method == "textDocument/completion" { return self.completion(p) }
         throw lsp.ResponseError(-32601, "quirk-ls doesn't do " + method)
     }
 
@@ -60,12 +64,14 @@ struct QuirkServer {
             d: Map = p["textDocument"]
             self.docs.remove(String(d["uri"]))
             self._symbols.remove(String(d["uri"]))
+            self._good.remove(String(d["uri"]))
         }
     }
 
     define initialize(self) -> Map {
         return {"capabilities": {"textDocumentSync": {"openClose": true, "change": 1},
-                                 "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true},
+                                 "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true,
+                                 "completionProvider": {"triggerCharacters": ["."]}},
                 "serverInfo": {"name": "quirk-ls", "version": VERSION}}
     }
 
@@ -96,8 +102,30 @@ struct QuirkServer {
         } catch (e: Exception) {
             self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
         }
+        // A version that doesn't compile (a line half typed) says nothing of
+        // the file: the last one that did stands in.
+        if own(found, path).length() > 0 {
+            self._good[uri] = found
+        } elif self._good.has(uri) {
+            found = self._good[uri]
+        }
         self._symbols[uri] = [text, found]
         return found
+    }
+
+    --- Suggestions at the place asked about: a value's members after a ".", else the names in reach. ---
+    define completion(self, p: Map) -> Map {
+        d: Map = p["textDocument"]
+        pos: Map = p["position"]
+        uri := String(d["uri"])
+        line: Int = pos["line"]
+        col: Int = pos["character"]
+        lines := self.text_of(uri).split("\n")
+        if line >= lines.length() { return {"isIncomplete": false, "items": []} }
+        text := String(lines[line])
+        prefix := text.substring(0, col < text.length() ? col : text.length())
+        items := complete(self.symbols(uri), uri_path(uri), line, prefix, fn(path) { return self._lines_of(String(path)) })
+        return {"isIncomplete": false, "items": items}
     }
 
     // The word at the place `p` asks about: [word, line, start col, after a "."].

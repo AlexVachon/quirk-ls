@@ -11,6 +11,14 @@ unsaved text on its stdin), asked again only when a file changed:
 - **Go to definition**: where it's declared, in the file or one it imports.
 - **Outline** (document symbols): structs with their fields and methods,
   functions, top-level names.
+- **Completion**: after a `.`, the members of the value's type — its
+  struct's fields and methods, read from where the struct is written (the
+  stdlib's `extern` methods too: `s.` on a String lists `split`, `upper`...);
+  `self.` in a method; a chain of fields (`self.items.`). Else the names in
+  reach: the function's locals and parameters declared above, the file's
+  top-level names, what it imports (not their `_private` ones), keywords.
+  While a line is half typed (`p.` doesn't compile), the last version that
+  compiled stands in.
 
 A name means the local variable or parameter of the function it's in (the
 nearest one above), else a top-level declaration of the file, else an

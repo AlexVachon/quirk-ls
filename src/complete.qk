@@ -1,0 +1,280 @@
+// Completion: after a "." the members of the value's type (its struct's
+// fields and methods, read from where the struct is written — the stdlib's
+// extern methods too, which --symbols-json leaves out); else the names in
+// reach (the function's locals and parameters declared above, the file's
+// top-level names, what it imports) and the keywords.
+use fs
+from .symbols use { Symbol, own, resolve, signature, same_file }
+
+KEYWORDS := ["define", "struct", "enum", "interface", "return", "if", "elif", "else", "while", "for", "in",
+             "break", "continue", "try", "catch", "throw", "match", "case", "use", "from", "and", "or", "not",
+             "true", "false", "null", "self", "super", "async", "await", "nonlocal", "with", "as", "is"]
+
+---
+A member of a struct, as its source says: `kind` "field" or "method",
+`detail` its declaration (`x: Int`, `define split(self, delimiter:
+String) -> List`).
+---
+struct Member {
+    name: String
+    kind: String
+    detail: String
+
+    define __init(self, name: String, kind: String, detail: String) -> void {
+        self.name = name
+        self.kind = kind
+        self.detail = detail
+    }
+}
+
+---
+The fields and methods of the struct declared at `line` of `lines` (its
+block, to its closing brace): fields `name: Type`, methods `define` /
+`extern define`, one level in (not a method's own body).
+---
+define members_in(lines: List, line: Int) -> List {
+    out := []
+    depth := 0
+    started := false
+    in_doc := false
+    extern_at := -1                                   // the depth of an `extern { }` block's inside (-1: none)
+    i := line
+    while i < lines.length() {
+        raw := String(lines[i])
+        t := raw.trim()
+        if t == "---" {
+            in_doc = not in_doc                       // (a docstring's text isn't code)
+            i = i + 1
+            continue
+        }
+        member_level := depth == 1 or (extern_at > 0 and depth == extern_at)
+        if started and member_level and not in_doc and not t.startswith("//") and not t.startswith("---") {
+            if t.startswith("define ") or t.startswith("extern define ") {
+                head := t.startswith("extern ") ? t.substring(7, t.length()) : t
+                name := _name_after(head, 7)
+                if name != "" { out.append(Member(name, "method", _decl(head))) }
+            } elif t.contains(":") and not t.contains("(") {
+                name := t.substring(0, t.find(":")).trim()
+                if _is_name(name) { out.append(Member(name, "field", String(t.split("//")[0]).trim())) }
+            }
+        }
+        if not in_doc {
+            if started and depth == 1 and (t == "extern {" or t.startswith("extern {")) { extern_at = 2 }
+            // (Braces in strings or comments are rare enough here.)
+            for c: Int in 0..raw.length() {
+                ch := raw[c]
+                if ch == "{" {
+                    depth = depth + 1
+                    started = true
+                } elif ch == "}" {
+                    depth = depth - 1
+                    if depth < extern_at { extern_at = -1 }
+                }
+            }
+        }
+        if started and depth <= 0 { break }
+        i = i + 1
+    }
+    return out
+}
+
+// A method's declaration without its body: "define f(a: Int) -> Int".
+define _decl(head: String) -> String {
+    b := head.find("{")
+    return (b > 0 ? head.substring(0, b) : head).trim()
+}
+
+define _name_after(s: String, at: Int) -> String {
+    j := at
+    while j < s.length() and _name_char(s[j]) { j = j + 1 }
+    return s.substring(at, j)
+}
+
+define _is_name(s: String) -> Bool {
+    if s == "" { return false }
+    for i: Int in 0..s.length() {
+        if not _name_char(s[i]) { return false }
+    }
+    return true
+}
+
+define _name_char(c: String) -> Bool {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+}
+
+--- A type's struct name: "List[Point]" → "List", "Point?" → "Point". ---
+define base_type(t: String) -> String {
+    s := t.trim()
+    b := s.find("[")
+    if b > 0 { s = s.substring(0, b) }
+    if s.endswith("?") { s = s.substring(0, s.length() - 1) }
+    return s
+}
+
+---
+The suggestions at the end of `prefix` (the line up to the cursor) of the
+file at `path` (line `line`): LSP CompletionItems. `lines_of(path)` gives
+a file's lines (the open text for an open file).
+---
+define complete(symbols: List, path: String, line: Int, prefix: String, lines_of: Callable) -> List {
+    // The word being typed, and what's before it.
+    a := prefix.length()
+    while a > 0 and _name_char(prefix[a - 1]) { a = a - 1 }
+    if a > 0 and prefix[a - 1] == "." {
+        t := receiver_type(symbols, path, line, prefix.substring(0, a - 1), lines_of)
+        return t != "" ? member_items(symbols, t, path, lines_of) : []
+    }
+    return name_items(symbols, path, line)
+}
+
+---
+The type of the expression that ends `before` (the text before a "."): a
+name (a local, a parameter, `self`, a top-level variable), a chain of
+fields (`self.items`), a string or number literal. "" when it can't tell.
+---
+define receiver_type(symbols: List, path: String, line: Int, before: String, lines_of: Callable) -> String {
+    s := before.rstrip()
+    if s.endswith("\"") { return "String" }
+    // The chain of names: a.b.c
+    parts := []
+    end := s.length()
+    while end > 0 {
+        b := end
+        while b > 0 and _name_char(s[b - 1]) { b = b - 1 }
+        if b == end { return "" }                          // (a call, an index: not followed)
+        parts.insert(0, s.substring(b, end))
+        if b > 0 and s[b - 1] == "." {
+            end = b - 1
+        } else {
+            break
+        }
+    }
+    if parts.length() == 0 { return "" }
+    first := String(parts[0])
+    if first.length() > 0 and first[0] >= "0" and first[0] <= "9" { return parts.length() == 1 ? (first.contains(".") ? "Double" : "Int") : "" }
+    t := ""
+    if first == "self" {
+        t = _enclosing_struct(symbols, path, line)
+    } else {
+        sym := resolve(symbols, path, first, line, false)
+        if sym == null { return "" }
+        if sym.kind == "struct" or sym.kind == "enum" { return "" }    // (a type: its members aren't a value's)
+        t = base_type(sym.type_name)
+    }
+    i := 1
+    while i < parts.length() and t != "" {
+        field := String(parts[i])
+        next := ""
+        for x in members_of(symbols, t, lines_of) {
+            m: Member = x
+            if m.name == field and m.kind == "field" {
+                colon := m.detail.find(":")
+                next = colon >= 0 ? base_type(String(m.detail.substring(colon + 1, m.detail.length()).split("=")[0])) : ""
+            }
+        }
+        t = next
+        i = i + 1
+    }
+    return t
+}
+
+// The struct whose method the line is in (the last method declared above it).
+define _enclosing_struct(symbols: List, path: String, line: Int) -> String {
+    best := ""
+    best_line := -1
+    for x in own(symbols, path) {
+        s: Symbol = x
+        if s.kind == "method" and s.line <= line and s.line > best_line {
+            best = s.scope
+            best_line = s.line
+        }
+    }
+    return best
+}
+
+--- The members of the struct (or enum) named `name`: where it's declared, read. ---
+define members_of(symbols: List, name: String, lines_of: Callable) -> List {
+    for x in symbols {
+        s: Symbol = x
+        if s.name == name and s.scope == "module" and (s.kind == "struct" or s.kind == "interface" or s.kind == "enum") {
+            return members_in(lines_of(s.path), s.line)
+        }
+    }
+    return []
+}
+
+define member_items(symbols: List, type_name: String, path: String, lines_of: Callable) -> List {
+    out := []
+    seen := {}
+    for x in members_of(symbols, type_name, lines_of) {
+        m: Member = x
+        if m.name.startswith("__") or seen.has(m.name) { continue }
+        seen[m.name] = true
+        hidden := m.name.startswith("_")
+        out.append({"label": m.name, "kind": m.kind == "method" ? 2 : 5, "detail": m.detail,
+                    "sortText": (hidden ? "9" : (m.kind == "field" ? "0" : "1")) + m.name})
+    }
+    return out
+}
+
+---
+The names in reach at `line` of `path`: the locals and parameters of the
+function it's in (declared above), the file's top-level names, what it
+imports (not their private `_names`), the keywords.
+---
+define name_items(symbols: List, path: String, line: Int) -> List {
+    out := []
+    seen := {}
+    mine := own(symbols, path)
+    fn_name := ""
+    fn_line := -1
+    for x in mine {
+        s: Symbol = x
+        if (s.kind == "function" or s.kind == "method") and s.line <= line and s.line > fn_line {
+            fn_name = s.name
+            fn_line = s.line
+        }
+    }
+    for x in mine {
+        s: Symbol = x
+        if (s.kind == "variable" or s.kind == "parameter") and s.scope == fn_name and s.line >= fn_line and s.line <= line {
+            _add(out, seen, s, "0", symbols)
+        }
+    }
+    for x in mine {
+        s: Symbol = x
+        if s.scope == "module" { _add(out, seen, s, "1", symbols) }
+    }
+    for x in symbols {
+        s: Symbol = x
+        if s.scope == "module" and not same_file(s.path, path) and not s.name.startswith("_") and not s.name.contains("___") {
+            _add(out, seen, s, "2", symbols)
+        }
+    }
+    for k in KEYWORDS {
+        w := String(k)
+        if not seen.has(w) {
+            seen[w] = true
+            out.append({"label": w, "kind": 14, "sortText": "3" + w})
+        }
+    }
+    return out
+}
+
+define _add(out: List, seen: Map, s: Symbol, rank: String, symbols: List) -> void {
+    if seen.has(s.name) { return }
+    seen[s.name] = true
+    out.append({"label": s.name, "kind": _kind(s.kind), "detail": signature(symbols, s), "sortText": rank + s.name})
+}
+
+// LSP CompletionItemKinds.
+define _kind(k: String) -> Int {
+    if k == "function" { return 3 }
+    if k == "method" { return 2 }
+    if k == "field" { return 5 }
+    if k == "struct" { return 22 }
+    if k == "enum" { return 13 }
+    if k == "interface" { return 8 }
+    if k == "constant" { return 21 }
+    return 6
+}
