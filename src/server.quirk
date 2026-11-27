@@ -11,7 +11,7 @@ from .complete use { complete }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 
-VERSION := "0.5.0"
+VERSION := "0.5.1"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -141,7 +141,7 @@ struct QuirkServer {
         if self.docs.has(uri) { return self.docs[uri] }
         try {
             return fs.read_text(uri_path(uri))
-        } catch (e: Exception) {
+        } catch (Exception) {
             return ""
         }
     }
@@ -356,7 +356,7 @@ struct QuirkServer {
         }
         try {
             return fs.read_text(path).split("\n")
-        } catch (e: Exception) {
+        } catch (Exception) {
             return []
         }
     }
