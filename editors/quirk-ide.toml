@@ -1,0 +1,9 @@
+# Quirk files with quirk-ls, for Quirk IDE: copy to ~/.quirk-ide/languages/quirk.toml
+# (or a folder's .quirk-ide/languages/) and put where quirk-ls is in `command`.
+name = "Quirk"
+extensions = [".qk", ".quirk"]
+highlighter = "quirk"
+line_comment = "//"
+
+[server]
+command = ["quirk", "run", "/path/to/quirk-ls/main.qk"]

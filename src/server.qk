@@ -1,0 +1,236 @@
+// quirk-ls: the Quirk language server. The open files' text is kept as the
+// client sends it; what they declare comes from the compiler (quirk
+// --symbols-json, the unsaved text on its stdin), asked again only when a
+// file changed.
+use fs
+use sys
+use process
+use lsp
+from .symbols use { Symbol, parse_symbols, own, resolve, signature, docstring, same_file }
+
+VERSION := "0.1.0"
+
+---
+The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
+on PATH). `docs`: uri -> the file's text; `_symbols`: uri -> [the text
+they were asked for, the Symbols].
+---
+struct QuirkServer {
+    conn: lsp.Connection
+    quirk: String
+    docs: Map
+    _symbols: Map
+
+    define __init(self) -> void {
+        self.conn = lsp.Connection()
+        self.quirk = compiler()
+        self.docs = {}
+        self._symbols = {}
+        self.conn.on_request = fn(method, params) { return self.request(String(method), params) }
+        self.conn.on_notification = fn(method, params) { self.notification(String(method), params) }
+    }
+
+    define run(self) -> Int {
+        return self.conn.run()
+    }
+
+    define request(self, method: String, params: Any) -> Any {
+        if method == "initialize" { return self.initialize() }
+        p: Map = params
+        if method == "textDocument/hover" { return self.hover(p) }
+        if method == "textDocument/definition" { return self.definition(p) }
+        if method == "textDocument/documentSymbol" { return self.document_symbols(p) }
+        throw lsp.ResponseError(-32601, "quirk-ls doesn't do " + method)
+    }
+
+    define notification(self, method: String, params: Any) -> void {
+        if params == null { return }
+        p: Map = params
+        if method == "textDocument/didOpen" {
+            d: Map = p["textDocument"]
+            self.docs[String(d["uri"])] = String(d["text"])
+        } elif method == "textDocument/didChange" {
+            d: Map = p["textDocument"]
+            changes: List = p["contentChanges"]
+            if changes.length() > 0 {
+                last: Map = changes[changes.length() - 1]
+                self.docs[String(d["uri"])] = String(last["text"])     // (full sync: the whole text)
+            }
+        } elif method == "textDocument/didClose" {
+            d: Map = p["textDocument"]
+            self.docs.remove(String(d["uri"]))
+            self._symbols.remove(String(d["uri"]))
+        }
+    }
+
+    define initialize(self) -> Map {
+        return {"capabilities": {"textDocumentSync": {"openClose": true, "change": 1},
+                                 "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true},
+                "serverInfo": {"name": "quirk-ls", "version": VERSION}}
+    }
+
+    --- The file's text: as the client last sent it, else as saved. ---
+    define text_of(self, uri: String) -> String {
+        if self.docs.has(uri) { return self.docs[uri] }
+        try {
+            return fs.read_text(uri_path(uri))
+        } catch (e: Exception) {
+            return ""
+        }
+    }
+
+    --- What the file at `uri` declares (and imports), from the compiler; kept until its text changes. ---
+    define symbols(self, uri: String) -> List {
+        text := self.text_of(uri)
+        if self._symbols.has(uri) {
+            kept: List = self._symbols[uri]
+            if String(kept[0]) == text { return kept[1] }
+        }
+        path := uri_path(uri)
+        found := []
+        try {
+            // (Never an empty input: the compiler would read this server's own stdin.)
+            r := process.run([self.quirk, "--symbols-json", "--stdin-source", path], input=text != "" ? text : "\n",
+                             cwd=fs.dirname(path), timeout_ms=15000)
+            found = parse_symbols(r.stdout, path, text)
+        } catch (e: Exception) {
+            self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
+        }
+        self._symbols[uri] = [text, found]
+        return found
+    }
+
+    // The word at the place `p` asks about: [word, line, start col, after a "."].
+    define _word(self, p: Map) -> List {
+        d: Map = p["textDocument"]
+        pos: Map = p["position"]
+        uri := String(d["uri"])
+        line: Int = pos["line"]
+        col: Int = pos["character"]
+        lines := self.text_of(uri).split("\n")
+        if line >= lines.length() { return ["", line, col, false] }
+        text := String(lines[line])
+        a := col < text.length() ? col : text.length()
+        b := a
+        while a > 0 and _name_char(text[a - 1]) { a = a - 1 }
+        while b < text.length() and _name_char(text[b]) { b = b + 1 }
+        member := a > 0 and text[a - 1] == "."
+        return [text.substring(a, b), line, a, member]
+    }
+
+    // The declaration the name at `p` means (null: none).
+    define _resolve(self, p: Map) -> List {
+        w := self._word(p)
+        word := String(w[0])
+        if word == "" { return null }
+        d: Map = p["textDocument"]
+        uri := String(d["uri"])
+        line: Int = w[1]
+        member: Bool = w[3]
+        all := self.symbols(uri)
+        s := resolve(all, uri_path(uri), word, line, member)
+        if s == null { return null }
+        return [s, all, w]
+    }
+
+    define hover(self, p: Map) -> Any {
+        got := self._resolve(p)
+        if got == null { return null }
+        s: Symbol = got[0]
+        all: List = got[1]
+        w: List = got[2]
+        md := "```quirk\n" + signature(all, s) + "\n```"
+        doc := s.kind == "parameter" or s.kind == "variable" ? "" : docstring(self._lines_of(s.path), s.line)
+        if doc != "" { md = md + "\n---\n" + doc }
+        line: Int = w[1]
+        col: Int = w[2]
+        return {"contents": {"kind": "markdown", "value": md},
+                "range": _range(line, col, col + String(w[0]).length())}
+    }
+
+    define definition(self, p: Map) -> Any {
+        got := self._resolve(p)
+        if got == null { return null }
+        s: Symbol = got[0]
+        return {"uri": file_uri(s.path), "range": _range(s.line, s.col, s.col + s.name.length())}
+    }
+
+    --- The outline: the file's structs (their fields and methods inside), functions, top-level names. ---
+    define document_symbols(self, p: Map) -> List {
+        d: Map = p["textDocument"]
+        uri := String(d["uri"])
+        mine := own(self.symbols(uri), uri_path(uri))
+        out := []
+        by := {}
+        for x in mine {
+            s: Symbol = x
+            if s.scope != "module" { continue }
+            if s.kind == "parameter" { continue }
+            sym := _document_symbol(s)
+            out.append(sym)
+            by[s.name] = sym
+        }
+        for x in mine {
+            s: Symbol = x
+            if (s.kind == "field" or s.kind == "method") and by.has(s.scope) {
+                parent: Map = by[s.scope]
+                kids: List = parent["children"]
+                kids.append(_document_symbol(s))
+            }
+        }
+        return out
+    }
+
+    define _lines_of(self, path: String) -> List {
+        for u in self.docs.keys() {
+            if same_file(uri_path(String(u)), path) { return String(self.docs[String(u)]).split("\n") }
+        }
+        try {
+            return fs.read_text(path).split("\n")
+        } catch (e: Exception) {
+            return []
+        }
+    }
+}
+
+// LSP SymbolKinds by the compiler's kinds.
+_KINDS := {"struct": 23, "enum": 10, "interface": 11, "function": 12, "method": 6, "field": 8, "variable": 13,
+           "constant": 14, "enum_member": 22, "type": 26}
+
+define _document_symbol(s: Symbol) -> Map {
+    kind: Int = 13
+    if _KINDS.has(s.kind) { kind = _KINDS[s.kind] }
+    r := _range(s.line, s.col, s.col + s.name.length())
+    return {"name": s.name, "kind": kind, "detail": s.type_name, "range": r, "selectionRange": r, "children": []}
+}
+
+define _range(line: Int, a: Int, b: Int) -> Map {
+    return {"start": {"line": line, "character": a}, "end": {"line": line, "character": b}}
+}
+
+define _name_char(c: String) -> Bool {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+}
+
+--- The compiler to ask: $QUIRK_HOME/bin/quirk, else `quirk` from PATH. ---
+define compiler() -> String {
+    home := sys.env("QUIRK_HOME")
+    if home == "" { return "quirk" }
+    exe := fs.join(fs.join(home, "bin"), sys.platform() == "win32" ? "quirk.exe" : "quirk")
+    return fs.is_file(exe) ? exe : "quirk"
+}
+
+--- "/home/a/x.qk" → "file:///home/a/x.qk"; "C:\a\x.qk" → "file:///C:/a/x.qk". ---
+define file_uri(path: String) -> String {
+    p := path.replace("\\", "/").replace("%", "%25").replace(" ", "%20")
+    if not p.startswith("/") { p = "/" + p }
+    return "file://" + p
+}
+
+--- A file:// URI's path ("" for another kind). ---
+define uri_path(uri: String) -> String {
+    if not uri.startswith("file://") { return "" }
+    p := uri.substring(7, uri.length()).replace("%20", " ").replace("%3A", ":").replace("%3a", ":").replace("%25", "%")
+    if p.length() > 2 and p.substring(2, 3) == ":" { p = p.substring(1, p.length()) }    // /C:/a → C:/a
+    return p
+}

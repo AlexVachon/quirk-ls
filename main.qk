@@ -1,0 +1,8 @@
+// quirk-ls: a language server for Quirk. An editor runs it and talks to it
+// over stdin / stdout (the Language Server Protocol).
+use sys
+from src.server use { QuirkServer }
+
+define main() -> void {
+    sys.exit(QuirkServer().run())
+}

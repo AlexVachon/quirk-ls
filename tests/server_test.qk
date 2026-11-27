@@ -1,0 +1,97 @@
+use test
+use fs
+use sys
+use lsp
+
+SAMPLE := "struct Point {\n    x: Int\n    define __init(self, x: Int) -> void { self.x = x }\n\n    --- Twice its x. ---\n    define twice(self) -> Int { return self.x * 2 }\n}\n\n---\nPoint(n), doubled.\n---\ndefine helper(n: Int) -> Int {\n    p := Point(n)\n    return p.twice()\n}\n\ndefine main() -> void {\n    print(helper(3))\n}\n"
+
+// quirk-ls run by this Quirk (QUIRK_HOME's), on a folder with one file.
+define _start() -> List {
+    here := fs.dirname(fs.absolute(String(sys.argv()[0])))
+    home := sys.env("QUIRK_HOME")
+    quirk := home != "" ? fs.join(fs.join(home, "bin"), "quirk") : "quirk"
+    dir := fs.temp_dir(prefix="quirk-ls-")
+    path := fs.join(dir, "m.qk")
+    fs.write_text(path, SAMPLE)
+    c := lsp.Client([quirk, "run", fs.join(fs.dirname(here), "main.qk")], cwd=dir)
+    return [c, "file://" + path, path]
+}
+
+define _ask(c: lsp.Client, method: String, params: Any) -> Any {
+    got := {}
+    c.request(method, params, fn(result, error) {
+        got["r"] = result
+        got["e"] = error
+    })
+    tries := 0
+    while not got.has("r") and tries < 3000 {
+        c.poll()
+        sleep(10)
+        tries = tries + 1
+    }
+    test.assert_true(got.has("r"), method + ": no answer")
+    test.assert_true(got["e"] == null, method + ": " + String(got["e"]))
+    return got["r"]
+}
+
+define _at(uri: String, line: Int, col: Int) -> Map {
+    return {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}}
+}
+
+define _hover(c: lsp.Client, uri: String, line: Int, col: Int) -> String {
+    r := _ask(c, "textDocument/hover", _at(uri, line, col))
+    if r == null { return "" }
+    h: Map = r
+    contents: Map = h["contents"]
+    return String(contents["value"])
+}
+
+define test_hover_definition_outline() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    answer: Map = _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    caps: Map = answer["capabilities"]
+    test.assert_eq(caps["hoverProvider"], true)
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": SAMPLE}})
+    // Hover: a call, a method after ".", a local, a parameter.
+    test.assert_eq(_hover(c, uri, 17, 11), "```quirk\ndefine helper(n: Int) -> Int\n```\n---\nPoint(n), doubled.")
+    test.assert_eq(_hover(c, uri, 13, 15), "```quirk\n(method of Point) define twice() -> Int\n```\n---\nTwice its x.")
+    test.assert_eq(_hover(c, uri, 13, 11), "```quirk\np: Point\n```")
+    test.assert_eq(_hover(c, uri, 12, 15), "```quirk\n(parameter) n: Int\n```")
+    test.assert_eq(_hover(c, uri, 12, 9), "```quirk\nstruct Point\n```")
+    test.assert_eq(_hover(c, uri, 16, 0), "")                             // ("define": nothing)
+    // Definition: helper's name, where it's declared.
+    d: Map = _ask(c, "textDocument/definition", _at(uri, 17, 11))
+    test.assert_eq(d["uri"], uri)
+    r: Map = d["range"]
+    st: Map = r["start"]
+    test.assert_eq(st["line"], 11)
+    test.assert_eq(st["character"], 7)
+    // The field's own line (the compiler gives its struct's).
+    fd: Map = _ask(c, "textDocument/definition", _at(uri, 2, 47))            // (the x of "self.x")
+    fr: Map = fd["range"]
+    fs2: Map = fr["start"]
+    test.assert_eq(fs2["line"], 1)
+    // The outline.
+    syms: List = _ask(c, "textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+    names := []
+    for x in syms {
+        sym: Map = x
+        kids := []
+        for k in sym["children"] as List {
+            km: Map = k
+            kids.append(String(km["name"]))
+        }
+        names.append(String(sym["name"]) + (kids.length() > 0 ? " " + String(kids) : ""))
+    }
+    test.assert_eq(names, ["Point [x, __init, twice]", "helper", "main"])
+    // An edit: the new text is what's asked about.
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
+                                        "contentChanges": [{"text": SAMPLE.replace("helper", "assist")}]})
+    test.assert_eq(_hover(c, uri, 17, 11), "```quirk\ndefine assist(n: Int) -> Int\n```\n---\nPoint(n), doubled.")
+    _ask(c, "shutdown", null)
+    c.notify("exit", null)
+    c.close()
+}

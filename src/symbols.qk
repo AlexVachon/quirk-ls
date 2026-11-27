@@ -1,0 +1,207 @@
+// What the compiler says a file declares (quirk --symbols-json), and the
+// lookups hover / definition / the outline need: the declaration a name at
+// a place means, its signature, its docstring.
+use fs
+use encoding.json
+
+---
+One declaration. `kind`: "struct", "enum", "interface", "function",
+"method", "field", "parameter", "variable"...; `scope`: "module", the
+struct a field or method is in, the function a parameter or variable is
+in; `path` the file (absolute); `line` / `col` 0-based, at its name;
+`type_name` its type ("" when the compiler doesn't say).
+---
+struct Symbol {
+    kind: String
+    name: String
+    scope: String
+    path: String
+    line: Int
+    col: Int
+    type_name: String
+
+    define __init(self, kind: String, name: String, scope: String, path: String, line: Int, col: Int, type_name: String) -> void {
+        self.kind = kind
+        self.name = name
+        self.scope = scope
+        self.path = path
+        self.line = line
+        self.col = col
+        self.type_name = type_name
+    }
+
+    define __str(self) -> String {
+        return self.kind + " " + self.name + " (" + self.scope + ") " + String(self.line + 1) + ":" + String(self.col + 1)
+    }
+}
+
+---
+The declarations of the compiler's `--symbols-json` output for a file at
+`path` (its directory: what relative names are relative to). Lines that
+aren't symbols (diagnostics) are left out. The compiler puts a field at its
+struct's line: `text` (the file's) finds the field's own line.
+---
+define parse_symbols(out: String, path: String, text: String) -> List {
+    dir := fs.dirname(path)
+    lines := text.split("\n")
+    result := []
+    for x in out.split("\n") {
+        line := String(x).trim()
+        if not line.startswith("{") { continue }
+        m: Map = json.loads(line)
+        if not m.has("kind") or not m.has("name") { continue }
+        file := m.has("file") ? String(m["file"]) : path
+        if not file.startswith("/") and not (file.length() > 1 and file[1] == ":") { file = fs.join(dir, file) }
+        l: Int = m["line"]
+        c: Int = m["col"]
+        tn := m.has("type") and m["type"] != null ? String(m["type"]) : ""
+        s := Symbol(String(m["kind"]), String(m["name"]), String(m["scope"]), file, l - 1, c - 1, tn)
+        if s.kind == "field" and same_file(file, path) { _place_field(s, lines) }
+        result.append(s)
+    }
+    return result
+}
+
+// A field's own line: the first "name:" after its struct's line.
+define _place_field(s: Symbol, lines: List) -> void {
+    i := s.line + 1
+    while i < lines.length() and i < s.line + 400 {
+        l := String(lines[i])
+        t := l.trim()
+        if t.startswith(s.name + ":") or t.startswith(s.name + " :") {
+            s.line = i
+            s.col = l.length() - l.lstrip().length()
+            return
+        }
+        if t.startswith("define ") { return }          // (past the fields)
+        i = i + 1
+    }
+}
+
+define same_file(a: String, b: String) -> Bool {
+    return a == b or fs.basename(a) == fs.basename(b) and fs.dirname(a).replace("\\", "/") == fs.dirname(b).replace("\\", "/")
+}
+
+---
+The declarations of the file itself (not what it imports), in its order.
+---
+define own(symbols: List, path: String) -> List {
+    out := []
+    for x in symbols {
+        s: Symbol = x
+        if same_file(s.path, path) { out.append(s) }
+    }
+    out.sort(fn(a, b) {
+        x: Symbol = a
+        y: Symbol = b
+        if x.line != y.line { return x.line - y.line }
+        return x.col - y.col
+    })
+    return out
+}
+
+---
+The declaration the name `word` at (`line`, `col`) of `path` means:
+after a "." (`member`), a field or method of that name; else a local
+variable or parameter of the function the place is in (the nearest one
+declared above it), then a declaration at the top of the file, then one
+anywhere (an import's). null when there's none.
+---
+define resolve(symbols: List, path: String, word: String, line: Int, member: Bool) -> Symbol {
+    mine := own(symbols, path)
+    if member {
+        for x in mine {
+            s: Symbol = x
+            if s.name == word and (s.kind == "field" or s.kind == "method") { return s }
+        }
+        for x in symbols {
+            s: Symbol = x
+            if s.name == word and (s.kind == "field" or s.kind == "method") { return s }
+        }
+        return null
+    }
+    // The function (or method) the place is in: the last one declared above it.
+    fn_name := ""
+    fn_line := -1
+    for x in mine {
+        s: Symbol = x
+        if (s.kind == "function" or s.kind == "method") and s.line <= line and s.line > fn_line {
+            fn_name = s.name
+            fn_line = s.line
+        }
+    }
+    best: Symbol = null
+    for x in mine {
+        s: Symbol = x
+        if s.name != word or (s.kind != "variable" and s.kind != "parameter") { continue }
+        if s.scope != fn_name or s.line < fn_line or s.line > line { continue }
+        if best == null or s.line >= best.line { best = s }
+    }
+    if best != null { return best }
+    for x in mine {
+        s: Symbol = x
+        if s.name == word and s.scope == "module" { return s }
+    }
+    for x in mine {
+        s: Symbol = x
+        if s.name == word and s.kind != "variable" and s.kind != "parameter" { return s }
+    }
+    for x in symbols {
+        s: Symbol = x
+        if s.name == word and s.scope == "module" { return s }
+    }
+    return null
+}
+
+---
+How `s` is declared, as a line of Quirk: `define helper(n: Int) -> Int`,
+`struct Point`, `x: Int` (a field, a variable), `(parameter) n: Int`.
+---
+define signature(symbols: List, s: Symbol) -> String {
+    if s.kind == "function" or s.kind == "method" {
+        params := []
+        for x in symbols {
+            p: Symbol = x
+            if p.kind == "parameter" and p.scope == s.name and p.path == s.path and p.line == s.line {
+                params.append(p.name + (p.type_name != "" ? ": " + p.type_name : ""))
+            }
+        }
+        ret := s.type_name != "" and s.type_name != "void" ? " -> " + s.type_name : ""
+        owner := s.kind == "method" ? "(method of " + s.scope + ") " : ""
+        return owner + "define " + s.name + "(" + ", ".join(params) + ")" + ret
+    }
+    if s.kind == "struct" or s.kind == "enum" or s.kind == "interface" { return s.kind + " " + s.name }
+    typed := s.name + (s.type_name != "" ? ": " + s.type_name : "")
+    if s.kind == "field" { return "(field of " + s.scope + ") " + typed }
+    if s.kind == "parameter" { return "(parameter) " + typed }
+    return typed
+}
+
+---
+The docstring just above line `line` of `lines` (a block between two
+three-dash lines, or `//` comments), without its markers; "" for none.
+---
+define docstring(lines: List, line: Int) -> String {
+    i := line - 1
+    if i < 0 or i >= lines.length() { return "" }
+    t := String(lines[i]).trim()
+    if t == "---" {
+        j := i - 1
+        while j >= 0 and String(lines[j]).trim() != "---" { j = j - 1 }
+        if j < 0 { return "" }
+        body := []
+        k := j + 1
+        while k < i {
+            body.append(String(lines[k]).trim())
+            k = k + 1
+        }
+        return "\n".join(body).trim()
+    }
+    if t.startswith("---") and t.endswith("---") and t.length() > 6 { return t.substring(3, t.length() - 3).trim() }
+    out := []
+    while i >= 0 and String(lines[i]).trim().startswith("//") {
+        out.insert(0, String(lines[i]).trim().substring(2, String(lines[i]).trim().length()).trim())
+        i = i - 1
+    }
+    return "\n".join(out)
+}
