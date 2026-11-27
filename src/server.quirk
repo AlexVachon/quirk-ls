@@ -11,7 +11,7 @@ from .complete use { complete }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 
-VERSION := "0.4.0"
+VERSION := "0.5.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -381,8 +381,14 @@ define _name_char(c: String) -> Bool {
     return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
 }
 
---- The compiler to ask: $QUIRK_HOME/bin/quirk, else `quirk` from PATH. ---
+---
+The compiler to ask: the one running this server (`quirk lsp`), else
+$QUIRK_HOME/bin/quirk, else `quirk` from PATH.
+---
 define compiler() -> String {
+    me := sys.executable()
+    base := fs.basename(me).lower()
+    if (base == "quirk" or base == "quirk-cpp" or base == "quirk.exe" or base == "quirk-cpp.exe") and fs.is_file(me) { return me }
     home := sys.env("QUIRK_HOME")
     if home == "" { return "quirk" }
     exe := fs.join(fs.join(home, "bin"), sys.platform() == "win32" ? "quirk.exe" : "quirk")

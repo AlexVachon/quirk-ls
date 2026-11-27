@@ -1,0 +1,23 @@
+---
+quirk-ls: a language server for Quirk — diagnostics, hover, go to
+definition, the outline, completion, references and rename, from the
+compiler. An editor runs it (`quirk lsp`, or `quirk module ls`) and talks
+to it over stdin / stdout, the Language Server Protocol.
+
+@example
+use ls
+
+ls.serve()        // until the client says "exit"
+---
+use sys
+from .server use { QuirkServer, VERSION }
+
+--- Serve one client over stdin / stdout until it says "exit"; the exit code (0 after a shutdown). ---
+define serve() -> Int {
+    return QuirkServer().run()
+}
+
+--- `quirk module ls` / `quirk lsp`: serve, then exit with serve()'s code. ---
+define main() -> void {
+    sys.exit(serve())
+}

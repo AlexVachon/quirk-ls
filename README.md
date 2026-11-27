@@ -39,15 +39,25 @@ import's; after a `.`, a field or method.
 
 ## Run it
 
+It comes with Quirk 7.81.0+ (the stdlib's `ls` package):
+
 ```
-quirk run /path/to/quirk-ls/main.qk
+quirk lsp            # (= quirk module ls)
 ```
 
-It asks `$QUIRK_HOME/bin/quirk`, else `quirk` from PATH. Needs Quirk 7.80.0
-(`File.read_some`) and the `lsp` library 0.2.0 (`lsp.Connection`, 0.2.1 for `on_idle`).
+From a clone of this repo: `quirk run /path/to/quirk-ls/main.qk`. It asks
+the compiler that runs it (else `$QUIRK_HOME/bin/quirk`, else `quirk` from
+PATH). Needs the `lsp` library 0.2.1 (`lsp.Connection`, `on_idle`).
 
-In Quirk IDE: copy [editors/quirk-ide.toml](editors/quirk-ide.toml) to
-`~/.quirk-ide/languages/quirk.toml` and set the path.
+Quirk IDE uses `quirk lsp` for Quirk files (its bundled
+`assets/languages/quirk.toml`). Another editor: run `quirk lsp` as the
+language server for `.qk` / `.quirk` files.
+
+## As a package
+
+`src/index.quirk` is the package: `use ls` then `ls.serve()` (serve one
+client until "exit"; the exit code). Its `main()` is what `quirk module ls`
+runs.
 
 ## Tests
 
