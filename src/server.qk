@@ -8,8 +8,9 @@ use process
 use lsp
 from .symbols use { Symbol, parse_symbols, own, resolve, signature, docstring, same_file }
 from .complete use { complete }
+from .refs use { find_uses, quirk_files, name_problem }
 
-VERSION := "0.2.0"
+VERSION := "0.3.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -22,6 +23,7 @@ struct QuirkServer {
     docs: Map
     _symbols: Map
     _good: Map               // uri -> the last Symbols of a version that compiled (while one doesn't: half typed)
+    root: String             // the folder the client opened ("" if it didn't say)
 
     define __init(self) -> void {
         self.conn = lsp.Connection()
@@ -29,6 +31,7 @@ struct QuirkServer {
         self.docs = {}
         self._symbols = {}
         self._good = {}
+        self.root = ""
         self.conn.on_request = fn(method, params) { return self.request(String(method), params) }
         self.conn.on_notification = fn(method, params) { self.notification(String(method), params) }
     }
@@ -38,12 +41,14 @@ struct QuirkServer {
     }
 
     define request(self, method: String, params: Any) -> Any {
-        if method == "initialize" { return self.initialize() }
+        if method == "initialize" { return self.initialize(params) }
         p: Map = params
         if method == "textDocument/hover" { return self.hover(p) }
         if method == "textDocument/definition" { return self.definition(p) }
         if method == "textDocument/documentSymbol" { return self.document_symbols(p) }
         if method == "textDocument/completion" { return self.completion(p) }
+        if method == "textDocument/references" { return self.references(p) }
+        if method == "textDocument/rename" { return self.rename(p) }
         throw lsp.ResponseError(-32601, "quirk-ls doesn't do " + method)
     }
 
@@ -68,10 +73,19 @@ struct QuirkServer {
         }
     }
 
-    define initialize(self) -> Map {
+    define initialize(self, params: Any) -> Map {
+        if params != null {
+            p: Map = params
+            if p.has("rootUri") and p["rootUri"] != null {
+                self.root = uri_path(String(p["rootUri"]))
+            } elif p.has("rootPath") and p["rootPath"] != null {
+                self.root = String(p["rootPath"])
+            }
+        }
         return {"capabilities": {"textDocumentSync": {"openClose": true, "change": 1},
                                  "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true,
-                                 "completionProvider": {"triggerCharacters": ["."]}},
+                                 "completionProvider": {"triggerCharacters": ["."]},
+                                 "referencesProvider": true, "renameProvider": true},
                 "serverInfo": {"name": "quirk-ls", "version": VERSION}}
     }
 
@@ -207,6 +221,86 @@ struct QuirkServer {
             }
         }
         return out
+    }
+
+    --- Where the name at `p` is used (its declaration too unless the client says not). ---
+    define references(self, p: Map) -> List {
+        got := self._resolve(p)
+        if got == null { return [] }
+        decl: Symbol = got[0]
+        with_decl := true
+        if p.has("context") and p["context"] != null {
+            ctx: Map = p["context"]
+            if ctx.has("includeDeclaration") and type(ctx["includeDeclaration"]) == "Bool" and ctx["includeDeclaration"] == false { with_decl = false }
+        }
+        out := []
+        for x in self._uses(decl) {
+            u: List = x
+            path := String(u[0])
+            line: Int = u[1]
+            col: Int = u[2]
+            if not with_decl and same_file(path, decl.path) and line == decl.line and col == decl.col { continue }
+            out.append({"uri": self._uri_for(path), "range": _range(line, col, col + decl.name.length())})
+        }
+        return out
+    }
+
+    --- Rename the name at `p` (and every use of it) to `newName`: a WorkspaceEdit. ---
+    define rename(self, p: Map) -> Map {
+        name := String(p["newName"])
+        problem := name_problem(name)
+        if problem != "" { throw lsp.ResponseError(-32602, problem) }
+        got := self._resolve(p)
+        if got == null { throw lsp.ResponseError(-32803, "no name here to rename") }
+        decl: Symbol = got[0]
+        if not self._in_folder(decl.path) {
+            throw lsp.ResponseError(-32803, "'" + decl.name + "' is declared in " + fs.basename(decl.path) + ", outside the folder")
+        }
+        changes := {}
+        for x in self._uses(decl) {
+            u: List = x
+            uri := self._uri_for(String(u[0]))
+            line: Int = u[1]
+            col: Int = u[2]
+            if not changes.has(uri) { changes[uri] = [] }
+            list: List = changes[uri]
+            list.append({"range": _range(line, col, col + decl.name.length()), "newText": name})
+        }
+        return {"changes": changes}
+    }
+
+    // The uses of `decl`: in its function (a local), else in every Quirk file of the folder (and the open ones).
+    define _uses(self, decl: Symbol) -> List {
+        files := [decl.path]
+        if decl.kind != "variable" and decl.kind != "parameter" {
+            more := quirk_files(self.root)
+            for u in self.docs.keys() { more.append(uri_path(String(u))) }
+            for x in more {
+                f := String(x)
+                known := false
+                for y in files {
+                    if same_file(String(y), f) { known = true }
+                }
+                if not known { files.append(f) }
+            }
+        }
+        return find_uses(decl, files, fn(path) { return self.symbols(self._uri_for(String(path))) },
+                         fn(path) { return self._lines_of(String(path)) })
+    }
+
+    // The uri a file is known by: an open one's as the client sent it, else made from its path.
+    define _uri_for(self, path: String) -> String {
+        for u in self.docs.keys() {
+            if same_file(uri_path(String(u)), path) { return String(u) }
+        }
+        return file_uri(path)
+    }
+
+    define _in_folder(self, path: String) -> Bool {
+        if self.root == "" { return true }
+        r := self.root.replace("\\", "/").rstrip()
+        if not r.endswith("/") { r = r + "/" }
+        return path.replace("\\", "/").startswith(r)
     }
 
     define _lines_of(self, path: String) -> List {

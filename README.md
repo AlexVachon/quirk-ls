@@ -19,6 +19,14 @@ unsaved text on its stdin), asked again only when a file changed:
   top-level names, what it imports (not their `_private` ones), keywords.
   While a line is half typed (`p.` doesn't compile), the last version that
   compiled stands in.
+- **References** and **rename**: where a declaration's name is used — a
+  local or parameter in its function, a field or method after a `.` on a
+  value of its struct (and `self.` in its methods), a top-level name in
+  every Quirk file of the folder (an import line too). The text is searched
+  with strings, comments and docstrings left out, and a use counts when the
+  name means that same declaration there (two functions' `n` are two
+  names). Rename refuses a keyword, a non-name, and a name declared outside
+  the folder (the stdlib's).
 
 A name means the local variable or parameter of the function it's in (the
 nearest one above), else a top-level declaration of the file, else an

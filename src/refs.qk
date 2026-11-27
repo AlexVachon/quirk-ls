@@ -1,0 +1,198 @@
+// References and rename: where a declaration's name is used. The compiler
+// says where names are declared, not where they're used, so the text is
+// searched — strings, comments and docstrings left out — and a use counts
+// when, at that place, the name means that same declaration (a local or a
+// parameter: in its function; a field or method: after a "." on a value of
+// its struct; a top-level name: in every file of the folder).
+use fs
+from .symbols use { Symbol, own, resolve, same_file }
+from .complete use { receiver_type, KEYWORDS }
+
+---
+`lines` with what isn't code blanked (the same lengths): string literals'
+insides, `//` comments, docstrings (blocks between two three-dash lines,
+and one-line ones).
+---
+define code_lines(lines: List) -> List {
+    out := []
+    in_doc := false
+    for x in lines {
+        l := String(x)
+        t := l.trim()
+        if t == "---" {
+            in_doc = not in_doc
+            out.append(" " * l.length())
+            continue
+        }
+        if in_doc or (t.startswith("---") and t.endswith("---") and t.length() >= 6) {
+            out.append(" " * l.length())
+            continue
+        }
+        out.append(_mask(l))
+    }
+    return out
+}
+
+// A line with its strings' insides and its comment blanked.
+define _mask(l: String) -> String {
+    out := ""
+    quote := ""
+    i := 0
+    while i < l.length() {
+        c := l[i]
+        if quote != "" {
+            if c == "\\" and i + 1 < l.length() {
+                out = out + "  "
+                i = i + 2
+                continue
+            }
+            if c == quote {
+                quote = ""
+                out = out + c
+            } else {
+                out = out + " "
+            }
+        } elif c == "\"" or c == "'" {
+            quote = c
+            out = out + c
+        } elif c == "/" and i + 1 < l.length() and l[i + 1] == "/" {
+            out = out + " " * (l.length() - i)
+            return out
+        } else {
+            out = out + c
+        }
+        i = i + 1
+    }
+    return out
+}
+
+---
+Where `name` is a whole word in `line` (a code line): [col, after a "."]
+pairs.
+---
+define words_in(line: String, name: String) -> List {
+    out := []
+    start_at := 0
+    while true {
+        at := line.find(name, start_at)
+        if at < 0 { break }
+        end := at + name.length()
+        before := at > 0 ? line[at - 1] : " "
+        after := end < line.length() ? line[end] : " "
+        if not _name_char(before) and not _name_char(after) {
+            j := at - 1
+            while j >= 0 and line[j] == " " { j = j - 1 }
+            out.append([at, j >= 0 and line[j] == "."])
+        }
+        start_at = end
+    }
+    return out
+}
+
+define _name_char(c: String) -> Bool {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+}
+
+--- True when `a` and `b` are the same declaration. ---
+define same_symbol(a: Symbol, b: Symbol) -> Bool {
+    if a == null or b == null { return false }
+    return a.name == b.name and a.kind == b.kind and a.scope == b.scope and a.line == b.line and same_file(a.path, b.path)
+}
+
+---
+The lines a local or parameter can be used on: from its function's line
+to the next declaration of a function, method or struct (or the end).
+---
+define local_range(symbols: List, decl: Symbol) -> List {
+    mine := own(symbols, decl.path)
+    start := 0
+    for x in mine {
+        s: Symbol = x
+        if (s.kind == "function" or s.kind == "method") and s.name == decl.scope and s.line <= decl.line and s.line >= start { start = s.line }
+    }
+    end := 1000000000
+    for x in mine {
+        s: Symbol = x
+        if (s.kind == "function" or s.kind == "method" or s.kind == "struct") and s.line > start and s.line < end { end = s.line }
+    }
+    return [start, end]
+}
+
+---
+The places `decl` is used (its own too): [path, line, col] lists. `files`
+are the Quirk files to search (a local's: only its own); `symbols_of(path)`
+and `lines_of(path)` give a file's symbols and lines.
+---
+define find_uses(decl: Symbol, files: List, symbols_of: Callable, lines_of: Callable) -> List {
+    out := []
+    member := decl.kind == "field" or decl.kind == "method"
+    local := decl.kind == "variable" or decl.kind == "parameter"
+    for f in files {
+        path := String(f)
+        lines: List = lines_of(path)
+        code := code_lines(lines)
+        syms: List = symbols_of(path)
+        first := 0
+        last := lines.length() - 1
+        if local {
+            r := local_range(syms, decl)
+            first = r[0]
+            last = _min(last, Int(r[1]) - 1)
+        }
+        i := first
+        while i <= last {
+            for w in words_in(String(code[i]), decl.name) {
+                hit: List = w
+                col: Int = hit[0]
+                dotted: Bool = hit[1]
+                at_decl := same_file(path, decl.path) and i == decl.line and col == decl.col
+                ok := false
+                if at_decl {
+                    ok = true
+                } elif member {
+                    if dotted {
+                        before := String(lines[i]).substring(0, col)
+                        dot := before.rstrip()
+                        t := receiver_type(syms, path, i, dot.substring(0, dot.length() - 1), lines_of)
+                        ok = t == decl.scope
+                    }
+                } elif not dotted {
+                    ok = same_symbol(resolve(syms, path, decl.name, i, false), decl)
+                }
+                if ok { out.append([path, i, col]) }
+            }
+            i = i + 1
+        }
+    }
+    return out
+}
+
+define _min(a: Int, b: Int) -> Int {
+    return a < b ? a : b
+}
+
+--- The Quirk files under `root` (not site-packages, .git, node_modules), at most `limit`. ---
+define quirk_files(root: String, limit: Int = 2000) -> List {
+    out := []
+    if root == "" or not fs.is_dir(root) { return out }
+    for x in fs.walk(root) {
+        p := String(x)
+        q := p.replace("\\", "/")
+        if not (q.endswith(".qk") or q.endswith(".quirk")) { continue }
+        if q.contains("/site-packages/") or q.contains("/.git/") or q.contains("/node_modules/") { continue }
+        out.append(p)
+        if out.length() >= limit { break }
+    }
+    return out
+}
+
+--- Why `name` can't be a new name ("" when it can). ---
+define name_problem(name: String) -> String {
+    if name == "" { return "a name is needed" }
+    if name[0] >= "0" and name[0] <= "9" { return "'" + name + "' starts with a digit" }
+    for i: Int in 0..name.length() {
+        if not _name_char(name[i]) { return "'" + name + "' isn't a name (letters, digits, _)" }
+    }
+    if KEYWORDS.count(name) > 0 or name == "type" or name == "init" or name == "extern" { return "'" + name + "' is a keyword" }
+    return ""
+}

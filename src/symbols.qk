@@ -50,6 +50,7 @@ define parse_symbols(out: String, path: String, text: String) -> List {
         if not line.startswith("{") { continue }
         m: Map = json.loads(line)
         if not m.has("kind") or not m.has("name") { continue }
+        if String(m["kind"]) == "usage" { continue }   // (where a name is used, not declared: not a declaration)
         file := m.has("file") ? String(m["file"]) : path
         if not file.startswith("/") and not (file.length() > 1 and file[1] == ":") { file = fs.join(dir, file) }
         l: Int = m["line"]

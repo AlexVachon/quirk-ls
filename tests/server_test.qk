@@ -143,3 +143,67 @@ define test_completion() -> void {
     c.notify("exit", null)
     c.close()
 }
+
+define _places(r: Any) -> List {
+    out := []
+    for x in r as List {
+        loc: Map = x
+        rng: Map = loc["range"]
+        st: Map = rng["start"]
+        out.append(fs.basename(String(loc["uri"])) + ":" + String(st["line"]) + ":" + String(st["character"]))
+    }
+    out.sort(fn(a, b) { return String(a) < String(b) ? -1 : (String(a) == String(b) ? 0 : 1) })
+    return out
+}
+
+// References and rename: a top-level name in every file of the folder, a
+// parameter in its function only, a field after "." on its struct's values.
+define test_references_rename() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    path := String(s[2])
+    dir := fs.dirname(path)
+    b_text := "from m use { helper }\n\ndefine run() -> Int {\n    n := 2\n    return helper(n)\n}\n"
+    fs.write_text(fs.join(dir, "b.qk"), b_text)
+    _ask(c, "initialize", {"processId": null, "rootUri": "file://" + dir, "capabilities": {}})
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": SAMPLE}})
+    // helper: its definition, its call in main, and b.qk's import and call.
+    test.assert_eq(_places(_ask(c, "textDocument/references", _at(uri, 11, 9))),
+                   ["b.qk:0:13", "b.qk:4:11", "m.qk:11:7", "m.qk:17:10"])
+    // helper's parameter n: in helper only (b.qk's n is another).
+    test.assert_eq(_places(_ask(c, "textDocument/references", _at(uri, 11, 15))), ["m.qk:11:14", "m.qk:12:15"])
+    // Point's field x: its line, self.x twice; not __init's parameter x.
+    test.assert_eq(_places(_ask(c, "textDocument/references", _at(uri, 1, 4))), ["m.qk:1:4", "m.qk:2:47", "m.qk:5:44"])
+    // Without the declaration.
+    no_decl := _at(uri, 11, 9)
+    no_decl["context"] = {"includeDeclaration": false}
+    test.assert_eq(_places(_ask(c, "textDocument/references", no_decl)).length(), 3)
+    // Rename helper: both files changed.
+    params := _at(uri, 17, 11)
+    params["newName"] = "assist"
+    we: Map = _ask(c, "textDocument/rename", params)
+    changes: Map = we["changes"]
+    test.assert_eq(changes.keys().length(), 2)
+    edits: List = changes[uri]
+    test.assert_eq(edits.length(), 2)
+    first: Map = edits[0]
+    test.assert_eq(first["newText"], "assist")
+    // A keyword isn't a name.
+    bad := _at(uri, 17, 11)
+    bad["newName"] = "return"
+    got := {}
+    c.request("textDocument/rename", bad, fn(result, error) { got["e"] = error })
+    tries := 0
+    while not got.has("e") and tries < 3000 {
+        c.poll()
+        sleep(10)
+        tries = tries + 1
+    }
+    e: Map = got["e"]
+    test.assert_eq(e["message"], "'return' is a keyword")
+    _ask(c, "shutdown", null)
+    c.notify("exit", null)
+    c.close()
+}
