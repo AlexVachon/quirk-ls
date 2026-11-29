@@ -206,7 +206,11 @@ define _exact_uses(decl: Symbol, path: String, usages: List, syms: List, lines: 
         } elif member {
             ok = u.kind == "member" and u.type_name == decl.scope
         } else {
-            ok = u.kind == "module" and same_symbol(resolve(syms, path, decl.name, u.line, false), decl)
+            if u.kind == "module" and u.decl_file != "" {
+                ok = same_file(u.decl_file, decl.path)          // (`ui.Button`: the compiler said whose)
+            } else {
+                ok = u.kind == "module" and same_symbol(resolve(syms, path, decl.name, u.line, false), decl)
+            }
         }
         if ok { _add_place(out, seen, path, u.line, u.col) }
     }

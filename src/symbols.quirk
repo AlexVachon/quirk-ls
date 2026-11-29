@@ -19,6 +19,7 @@ struct Symbol {
     line: Int
     col: Int
     type_name: String
+    decl_file: String        // a use through its module (`ui.Button`): the file declaring it ("" if not said)
 
     define __init(self, kind: String, name: String, scope: String, path: String, line: Int, col: Int, type_name: String) -> void {
         self.kind = kind
@@ -28,6 +29,7 @@ struct Symbol {
         self.line = line
         self.col = col
         self.type_name = type_name
+        self.decl_file = ""
     }
 
     define __str(self) -> String {
@@ -61,6 +63,14 @@ define parse_symbols(out: String, path: String, text: String) -> List {
         result.append(s)
     }
     return result
+}
+
+---
+A field's own line: the first "name:" after its struct's line (the
+compiler gives the struct's).
+---
+define place_field(s: Symbol, lines: List) -> void {
+    _place_field(s, lines)
 }
 
 // A field's own line: the first "name:" after its struct's line.
@@ -171,6 +181,7 @@ define signature(symbols: List, s: Symbol) -> String {
         owner := s.kind == "method" ? "(method of " + s.scope + ") " : ""
         return owner + "define " + s.name + "(" + ", ".join(params) + ")" + ret
     }
+    if s.kind == "source" { return s.type_name }
     if s.kind == "struct" or s.kind == "enum" or s.kind == "interface" { return s.kind + " " + s.name }
     typed := s.name + (s.type_name != "" ? ": " + s.type_name : "")
     if s.kind == "field" { return "(field of " + s.scope + ") " + typed }
@@ -215,6 +226,9 @@ method of the struct `type_name`), at the name's own place. An older
 compiler's (no `ref`) are left out: then there are none.
 ---
 define parse_usages(out: String, path: String) -> List {
+    // (7.84.0: "import" — a module's name, `type_name` the module — and a
+    // name used through its module: "module", `type_name` the module,
+    // `decl_file` the file declaring it.)
     dir := fs.dirname(path)
     result := []
     for x in out.split("\n") {
@@ -227,8 +241,123 @@ define parse_usages(out: String, path: String) -> List {
         l: Int = m["line"]
         c: Int = m["col"]
         owner := m.has("owner") ? String(m["owner"]) : ""
-        result.append(Symbol(String(m["ref"]), String(m["name"]), String(m["scope"]), file, l - 1, c - 1, owner))
+        u := Symbol(String(m["ref"]), String(m["name"]), String(m["scope"]), file, l - 1, c - 1, owner)
+        if m.has("decl_file") { u.decl_file = String(m["decl_file"]) }
+        result.append(u)
     }
     return result
 }
 
+
+---
+The use the compiler recorded at (`line`, `col`) of `path` (`usages`:
+parse_usages'), or null.
+---
+define usage_at(usages: List, path: String, line: Int, col: Int) -> Symbol {
+    for x in usages {
+        u: Symbol = x
+        if u.line == line and col >= u.col and col <= u.col + u.name.length() and same_file(u.path, path) { return u }
+    }
+    return null
+}
+
+---
+The declaration the use `u` means, by what the compiler said of it: a
+member of its struct, a name of the module it went through; null when
+that's not among `symbols` (then the name is looked up as before).
+---
+define resolve_use(symbols: List, u: Symbol) -> Symbol {
+    if u.kind == "member" and u.type_name != "" {
+        for x in symbols {
+            s: Symbol = x
+            if s.name == u.name and s.scope == u.type_name and (s.kind == "field" or s.kind == "method") { return s }
+        }
+        return null
+    }
+    if u.kind == "module" and u.decl_file != "" {
+        for x in symbols {
+            s: Symbol = x
+            if s.name == u.name and s.scope == "module" and same_file(s.path, u.decl_file) { return s }
+        }
+    }
+    return null
+}
+
+---
+A function the compiler doesn't list (`extern define sleep(ms: Int)`): its
+line in `lines` (the file `path`'s) as a Symbol of kind "source", its
+`type_name` the line as written; null if it isn't there.
+---
+define declared_in_source(lines: List, path: String, name: String) -> Symbol {
+    for i: Int in 0..lines.length() {
+        l := String(lines[i])
+        t := l.trim()
+        for lead in ["define ", "extern define ", "async define "] {
+            head := String(lead) + name + "("
+            if t.startswith(head) {
+                text := t.endswith("{") ? t.substring(0, t.length() - 1).rstrip() : t
+                return Symbol("source", name, "module", path, i, l.find(name + "("), text)
+            }
+        }
+    }
+    return null
+}
+
+---
+The file of the module `name` ("ui", "encoding.json"): where the names
+used through it are declared (`usages`), else the file of a declaration
+in its folder (its index first); "" if none is known.
+---
+define module_file(symbols: List, usages: List, name: String) -> String {
+    for x in usages {
+        u: Symbol = x
+        if u.kind == "module" and u.type_name == name and u.decl_file != "" {
+            dir := fs.dirname(u.decl_file)
+            for idx in ["index.quirk", "index.qk"] {
+                p := fs.join(dir, String(idx))
+                if fs.exists(p) { return p }
+            }
+            return u.decl_file
+        }
+    }
+    part := "/" + name.replace(".", "/") + "/"
+    best := ""
+    for x in symbols {
+        s: Symbol = x
+        p := s.path.replace("\\", "/")
+        if not p.contains(part) and not p.endswith("/" + name.replace(".", "/") + ".quirk") and not p.endswith("/" + name.replace(".", "/") + ".qk") { continue }
+        if best == "" or fs.basename(p).startswith("index") and not fs.basename(best).startswith("index") { best = s.path }
+    }
+    return best
+}
+
+---
+A file's header: the docstring or the `//` comment lines it starts with (its description).
+---
+define file_header(lines: List) -> String {
+    if lines.length() > 0 and String(lines[0]).trim() == "---" {        // (a docstring first: the module's)
+        j := 1
+        body := []
+        while j < lines.length() and String(lines[j]).trim() != "---" {
+            body.append(String(lines[j]).rstrip())
+            j = j + 1
+        }
+        return "\n".join(body).trim()
+    }
+    out := []
+    for x in lines {
+        t := String(x).trim()
+        if not t.startswith("//") { break }
+        out.append(t.substring(2, t.length()).trim())
+    }
+    return "\n".join(out).trim()
+}
+
+--- A field's comment: what follows `//` on its line ("" if none). ---
+define trailing_comment(lines: List, line: Int) -> String {
+    if line < 0 or line >= lines.length() { return "" }
+    t := String(lines[line])
+    at := t.find("//")
+    if at < 0 { return "" }
+    return t.substring(at + 2, t.length()).trim()
+}

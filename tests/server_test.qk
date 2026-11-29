@@ -306,3 +306,30 @@ define test_references_inside_interpolation() -> void {
     c.notify("exit", null)
     c.close()
 }
+
+MODULES := "use fs\nuse sys\n\nstruct Timer {\n    start: Int               // when it began (ms)\n}\n\n--- Runs things. ---\nstruct Job {\n    timer: Timer\n\n    --- Begin it. ---\n    define start(self) -> Int {\n        return self.timer.start\n    }\n}\n\ndefine main() -> void {\n    j := Job()\n    print(j.start(), fs.basename(\"a/b\"), sys.getenv(\"HOME\"))\n}\n"
+
+// Hover / definition by what the compiler recorded at the place (7.84.0+):
+// a member of its own struct (two `start`s), a module's function, the
+// module's name, an extern, `self`; a field's comment.
+define test_hover_uses() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    path := String(s[2])
+    fs.write_text(path, MODULES)
+    uri := String(s[1])
+    _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": MODULES}})
+    test.assert_eq(_hover(c, uri, 19, 13), "```quirk\n(method of Job) define start() -> Int\n```\n---\nBegin it.")
+    test.assert_eq(_hover(c, uri, 13, 27), "```quirk\n(field of Timer) start: Int\n```\n---\nwhen it began (ms)")
+    test.assert_true(_hover(c, uri, 19, 25).startswith("```quirk\ndefine basename(path: String) -> String\n```"))
+    d: Map = _ask(c, "textDocument/definition", _at(uri, 19, 25))
+    test.assert_true(String(d["uri"]).endswith("/fs/index.quirk"))
+    test.assert_true(_hover(c, uri, 19, 22).startswith("```quirk\nmodule fs\n```\n---\nFile system operations"))
+    test.assert_true(_hover(c, uri, 19, 46).startswith("```quirk\nextern define getenv(name: String) -> String\n```"))
+    test.assert_true(_hover(c, uri, 13, 16).startswith("```quirk\nstruct Job\n```\n---\nRuns things."))
+    _ask(c, "shutdown", null)
+    c.notify("exit", null)
+    c.close()
+}

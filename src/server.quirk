@@ -6,12 +6,14 @@ use fs
 use sys
 use process
 use lsp
-from .symbols use { Symbol, parse_symbols, parse_usages, own, resolve, signature, docstring, same_file }
+from .symbols use { Symbol, parse_symbols, parse_usages, own, resolve, signature, docstring, same_file, usage_at, resolve_use,
+                    module_file, file_header, trailing_comment, place_field,
+                    declared_in_source }
 from .complete use { complete }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 
-VERSION := "0.6.0"
+VERSION := "0.7.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -221,9 +223,54 @@ struct QuirkServer {
         line: Int = w[1]
         member: Bool = w[3]
         all := self.symbols(uri)
-        s := resolve(all, uri_path(uri), word, line, member)
+        path := uri_path(uri)
+        col: Int = w[2]
+        s: Symbol = null
+        // What the compiler recorded at that place first (7.82.0+): the
+        // member of the struct it is, the module a name went through.
+        uses := self.usages(uri)
+        if uses != null {
+            used: List = uses
+            u := usage_at(used, path, line, col)
+            if u != null and u.kind == "import" {
+                file := module_file(all, used, u.type_name)
+                if file == "" { return null }
+                return [Symbol("module", u.type_name, "module", file, 0, 0, ""), all, w]
+            }
+            if u != null { s = resolve_use(all, u) }
+            if s == null and u != null and u.kind == "module" and u.decl_file != "" {
+                s = declared_in_source(self._lines_of(u.decl_file), u.decl_file, u.name)      // (an extern)
+            }
+        }
+        if s == null and word == "self" and not member { s = self._self_struct(all, path, line) }
+        if s == null { s = resolve(all, path, word, line, member) }
         if s == null { return null }
+        if s.kind == "field" and not same_file(s.path, path) {
+            placed := Symbol(s.kind, s.name, s.scope, s.path, s.line, s.col, s.type_name)
+            place_field(placed, self._lines_of(s.path))
+            s = placed
+        }
         return [s, all, w]
+    }
+
+    // `self` at `line`: the struct of the method it's in (null: not in one).
+    define _self_struct(self, all: List, path: String, line: Int) -> Symbol {
+        mine := own(all, path)
+        owner := ""
+        at := -1
+        for x in mine {
+            s: Symbol = x
+            if s.kind == "method" and s.line <= line and s.line > at {
+                owner = s.scope
+                at = s.line
+            }
+        }
+        if owner == "" { return null }
+        for x in all {
+            s: Symbol = x
+            if s.name == owner and s.kind == "struct" { return s }
+        }
+        return null
     }
 
     define hover(self, p: Map) -> Any {
@@ -232,8 +279,15 @@ struct QuirkServer {
         s: Symbol = got[0]
         all: List = got[1]
         w: List = got[2]
-        md := "```quirk\n" + signature(all, s) + "\n```"
-        doc := s.kind == "parameter" or s.kind == "variable" ? "" : docstring(self._lines_of(s.path), s.line)
+        md := "```quirk\n" + (s.kind == "module" ? "module " + s.name : signature(all, s)) + "\n```"
+        doc := ""
+        if s.kind == "module" {
+            doc = file_header(self._lines_of(s.path))
+        } elif s.kind == "field" {
+            doc = trailing_comment(self._lines_of(s.path), s.line)
+        } elif s.kind != "parameter" and s.kind != "variable" {
+            doc = docstring(self._lines_of(s.path), s.line)
+        }
         if doc != "" { md = md + "\n---\n" + doc }
         line: Int = w[1]
         col: Int = w[2]
