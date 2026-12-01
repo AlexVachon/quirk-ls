@@ -13,8 +13,9 @@ from .complete use { complete }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 from .signature use { call_at }
+from .text use { in_comment_or_string }
 
-VERSION := "0.8.0"
+VERSION := "0.9.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -218,6 +219,10 @@ struct QuirkServer {
 
     // The declaration the name at `p` means (null: none).
     define _resolve(self, p: Map) -> List {
+        // (a word in a comment, a docstring or a string means nothing)
+        d0: Map = p["textDocument"]
+        pos: Map = p["position"]
+        if in_comment_or_string(self.text_of(String(d0["uri"])).split("\n"), Int(pos["line"]), Int(pos["character"])) { return null }
         w := self._word(p)
         word := String(w[0])
         if word == "" { return null }

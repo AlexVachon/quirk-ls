@@ -1,5 +1,6 @@
 use test
 from src.signature use { call_at }
+from src.text use { in_comment_or_string }
 
 define test_call_at() -> void {
     lines := ["x := f(1, g(2), \"a, (b\", [3, 4], ", "    h(5", "define k(a: Int) {", "    if (a) { m(", "}"]
@@ -15,4 +16,16 @@ define test_call_at() -> void {
     test.assert_eq(String(call_at(lines, 3, 15)), String([3, 13, 0]))
     test.assert_true(call_at(["(1, 2)"], 0, 3) == null)
     test.assert_true(call_at(["f(1) // g("], 0, 10) == null)
+}
+
+define test_in_comment_or_string() -> void {
+    lines := ["use debug", "---", "Every breakpoint here.", "---", "--- One breakpoint. ---",
+              "x := debug.breakpoint()  // a breakpoint", "s := \"breakpoint \${debug.breakpoint()}\""]
+    test.assert_false(in_comment_or_string(lines, 0, 6))
+    test.assert_true(in_comment_or_string(lines, 2, 8))
+    test.assert_true(in_comment_or_string(lines, 4, 9))
+    test.assert_false(in_comment_or_string(lines, 5, 12))
+    test.assert_true(in_comment_or_string(lines, 5, 30))
+    test.assert_true(in_comment_or_string(lines, 6, 8))
+    test.assert_false(in_comment_or_string(lines, 6, 25))
 }

@@ -1,0 +1,46 @@
+// Where a place in a file's text is: in code, or in a comment, a docstring,
+// a string — no name means anything there ("Every breakpoint: ..." in a
+// comment isn't debug.breakpoint).
+
+---
+True when (line, col) of `lines` is in a `//` comment, a docstring (between
+two three-dash lines, or one line of them around its text) or a string
+literal — but not in a string's `${...}`, which is code.
+---
+define in_comment_or_string(lines: List, line: Int, col: Int) -> Bool {
+    if line < 0 or line >= lines.length() { return false }
+    in_doc := false
+    for i: Int in 0..line {
+        if String(lines[i]).trim() == "---" { in_doc = not in_doc }
+    }
+    text := String(lines[line])
+    t := text.trim()
+    if in_doc or t == "---" { return true }
+    if t.length() > 6 and t.startswith("---") and t.endswith("---") { return true }
+    in_str := false
+    depth := 0
+    k := 0
+    while k < col and k < text.length() {
+        c := text[k]
+        if in_str and depth == 0 {
+            if c == "\\" {
+                k = k + 2
+                continue
+            }
+            if c == "\"" {
+                in_str = false
+            } elif c == "$" and k + 1 < text.length() and text[k + 1] == "{" {
+                depth = 1
+                k = k + 1
+            }
+        } elif in_str {
+            if c == "{" { depth = depth + 1 } elif c == "}" { depth = depth - 1 }
+        } elif c == "\"" {
+            in_str = true
+        } elif c == "/" and k + 1 < text.length() and text[k + 1] == "/" {
+            return true
+        }
+        k = k + 1
+    }
+    return in_str and depth == 0
+}
