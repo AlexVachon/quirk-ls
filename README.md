@@ -29,6 +29,10 @@ unsaved text on its stdin), asked again only when a file changed:
   docstrings left out) and a use counts when the name means that same
   declaration there. Rename refuses a keyword, a non-name, and a name
   declared outside the folder (the stdlib's).
+- **Signature help**: in a call's arguments (after its `(` or a `,`), the
+  function's signature with the parameter being typed (the commas before
+  the cursor at the call's depth; strings, comments and nested calls
+  skipped), and its docstring; a struct's call is its `__init` (no `self`).
 - **Diagnostics**: what `quirk --check` finds in each open file (its
   unsaved text), published after a change — a burst of edits is checked
   once — and cleared when the file closes; each over the name it points

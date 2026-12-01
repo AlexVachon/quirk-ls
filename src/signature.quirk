@@ -1,0 +1,82 @@
+// Signature help: the call the cursor is in, and which of its arguments.
+// The text from a little above the cursor is read forward, keeping the
+// brackets open (strings and // comments skipped); the innermost open "("
+// with a name before it is the call (a "{" first: a block — none).
+
+_NOT_CALLS := ["if", "elif", "while", "for", "return", "and", "or", "not", "in", "match", "case", "else", "catch"]
+
+---
+The call around (line, col) of `lines` (each a String): [the line and
+column of its name's last character, the argument index — the commas
+before the cursor at its depth], null when the cursor isn't in one.
+---
+define call_at(lines: List, line: Int, col: Int) -> List {
+    if line < 0 or line >= lines.length() { return null }
+    first := line - 40
+    if first < 0 { first = 0 }
+    stack := []              // [bracket, line, col, commas]
+    l := first
+    while l <= line {
+        text := String(lines[l])
+        end := l == line ? (col < text.length() ? col : text.length()) : text.length()
+        i := 0
+        while i < end {
+            c := text[i]
+            if c == "\"" or c == "'" {
+                // a string: to its closing quote (escapes skipped); one left open runs to the line's end
+                q := c
+                i = i + 1
+                while i < end and text[i] != q {
+                    if text[i] == "\\" { i = i + 1 }
+                    i = i + 1
+                }
+                i = i + 1
+                continue
+            }
+            if c == "/" and i + 1 < text.length() and text[i + 1] == "/" { break }
+            if c == "(" or c == "[" or c == "{" {
+                stack.append([c, l, i, 0])
+            } elif c == ")" or c == "]" or c == "}" {
+                if stack.length() > 0 { stack.pop() }
+            } elif c == "," and stack.length() > 0 {
+                top: List = stack[stack.length() - 1]
+                top[3] = Int(top[3]) + 1
+            }
+            i = i + 1
+        }
+        l = l + 1
+    }
+    k := stack.length() - 1
+    while k >= 0 {
+        f: List = stack[k]
+        b := String(f[0])
+        if b == "{" { return null }
+        if b == "(" {
+            name := _name_before(lines, Int(f[1]), Int(f[2]))
+            if name == null { return null }
+            return [Int(name[0]), Int(name[1]), Int(f[3])]
+        }
+        k = k - 1
+    }
+    return null
+}
+
+// The name just before the "(" at (line, col): [its line, its last
+// character's column], null when there's none or it isn't a call (a keyword, a definition).
+define _name_before(lines: List, line: Int, col: Int) -> List {
+    text := String(lines[line])
+    j := col - 1
+    while j >= 0 and (text[j] == " " or text[j] == "\t") { j = j - 1 }
+    if j < 0 or not _name_char(text[j]) { return null }
+    a := j
+    while a > 0 and _name_char(text[a - 1]) { a = a - 1 }
+    name := text.substring(a, j + 1)
+    if _NOT_CALLS.count(name) > 0 { return null }
+    before := text.substring(0, a).trim()
+    if before.endswith("define") or before.endswith("struct") or before.endswith("fn") { return null }
+    return [line, j]
+}
+
+define _name_char(c: String) -> Bool {
+    return c == "_" or (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9")
+}

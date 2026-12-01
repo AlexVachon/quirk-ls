@@ -333,3 +333,33 @@ define test_hover_uses() -> void {
     c.notify("exit", null)
     c.close()
 }
+
+define test_signature_help() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    answer: Map = _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    caps: Map = answer["capabilities"]
+    test.assert_true(caps.has("signatureHelpProvider"))
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": SAMPLE}})
+    // In helper(3): its signature, its docstring, the parameter's place.
+    r: Map = _ask(c, "textDocument/signatureHelp", _at(uri, 17, 17))
+    sigs: List = r["signatures"]
+    sig: Map = sigs[0]
+    test.assert_eq(String(sig["label"]), "define helper(n: Int) -> Int")
+    params: List = sig["parameters"]
+    first: Map = params[0]
+    test.assert_eq(String(first["label"]), String([14, 20]))
+    doc: Map = sig["documentation"]
+    test.assert_eq(String(doc["value"]), "Point(n), doubled.")
+    test.assert_eq(r["activeParameter"], 0)
+    // Point(n): the struct's __init (no self).
+    r = _ask(c, "textDocument/signatureHelp", _at(uri, 12, 15))
+    sigs = r["signatures"]
+    sig = sigs[0]
+    test.assert_eq(String(sig["label"]), "Point(x: Int)")
+    // Outside a call: null.
+    test.assert_true(_ask(c, "textDocument/signatureHelp", _at(uri, 13, 4)) == null)
+    c.close()
+}

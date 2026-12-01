@@ -1,6 +1,6 @@
 ---
 quirk-ls: a language server for Quirk — diagnostics, hover, go to
-definition, the outline, completion, references and rename, from the
+definition, the outline, completion, signature help, references and rename, from the
 compiler. An editor runs it (`quirk lsp`, or `quirk module ls`) and talks
 to it over stdin / stdout, the Language Server Protocol.
 

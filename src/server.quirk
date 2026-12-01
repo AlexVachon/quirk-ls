@@ -12,8 +12,9 @@ from .symbols use { Symbol, parse_symbols, parse_usages, own, resolve, signature
 from .complete use { complete }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
+from .signature use { call_at }
 
-VERSION := "0.7.0"
+VERSION := "0.8.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -59,6 +60,7 @@ struct QuirkServer {
         if method == "textDocument/completion" { return self.completion(p) }
         if method == "textDocument/references" { return self.references(p) }
         if method == "textDocument/rename" { return self.rename(p) }
+        if method == "textDocument/signatureHelp" { return self.signature_help(p) }
         throw lsp.ResponseError(-32601, "quirk-ls doesn't do " + method)
     }
 
@@ -106,7 +108,8 @@ struct QuirkServer {
         return {"capabilities": {"textDocumentSync": {"openClose": true, "change": 1},
                                  "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true,
                                  "completionProvider": {"triggerCharacters": ["."]},
-                                 "referencesProvider": true, "renameProvider": true},
+                                 "referencesProvider": true, "renameProvider": true,
+                                 "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}},
                 "serverInfo": {"name": "quirk-ls", "version": VERSION}}
     }
 
@@ -293,6 +296,56 @@ struct QuirkServer {
         col: Int = w[2]
         return {"contents": {"kind": "markdown", "value": md},
                 "range": _range(line, col, col + String(w[0]).length())}
+    }
+
+    ---
+    The call the cursor is in: its function's (a struct's: its __init's)
+    signature, the parameters' places in it, the one being typed
+    (activeParameter), its docstring. Null outside a call, or a call of
+    something that isn't a function.
+    ---
+    define signature_help(self, p: Map) -> Any {
+        d: Map = p["textDocument"]
+        uri := String(d["uri"])
+        pos: Map = p["position"]
+        lines := self.text_of(uri).split("\n")
+        call := call_at(lines, Int(pos["line"]), Int(pos["character"]))
+        if call == null { return null }
+        got := self._resolve({"textDocument": {"uri": uri}, "position": {"line": call[0], "character": call[1]}})
+        if got == null { return null }
+        s: Symbol = got[0]
+        all: List = got[1]
+        f := s
+        name := s.name
+        if s.kind == "struct" {
+            f = null
+            for x in all {
+                m: Symbol = x
+                if m.kind == "method" and m.name == "__init" and m.scope == s.name and m.path == s.path { f = m }
+            }
+            if f == null { return null }
+        } elif s.kind != "function" and s.kind != "method" {
+            return null
+        }
+        label := (s.kind == "struct" ? s.name : "define " + name) + "("
+        params := []
+        for x in all {
+            q: Symbol = x
+            if q.kind == "parameter" and q.scope == f.name and q.path == f.path and q.line == f.line {
+                if params.length() > 0 { label = label + ", " }
+                text := q.name + (q.type_name != "" ? ": " + q.type_name : "")
+                params.append({"label": [label.length(), label.length() + text.length()]})
+                label = label + text
+            }
+        }
+        label = label + ")"
+        if s.kind != "struct" and f.type_name != "" and f.type_name != "void" { label = label + " -> " + f.type_name }
+        sig := {"label": label, "parameters": params}
+        doc := docstring(self._lines_of(s.path), s.line)
+        if doc != "" { sig["documentation"] = {"kind": "markdown", "value": doc} }
+        active: Int = call[2]
+        if params.length() > 0 and active >= params.length() { active = params.length() - 1 }
+        return {"signatures": [sig], "activeSignature": 0, "activeParameter": active}
     }
 
     define definition(self, p: Map) -> Any {
