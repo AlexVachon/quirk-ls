@@ -40,6 +40,7 @@ define diagnostics_of(out: String, path: String, text: String) -> List {
         d := {"range": {"start": {"line": line, "character": col}, "end": {"line": line, "character": end}},
               "severity": severity, "source": "quirk", "message": String(m["msg"])}
         if m.has("code") and m["code"] != null { d["code"] = String(m["code"]) }
+        if m.has("suggestions") and m["suggestions"] != null { d["data"] = {"suggestions": m["suggestions"]} }     // (the quick fixes')
         found.append(d)
     }
     return found

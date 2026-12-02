@@ -14,8 +14,9 @@ from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 from .signature use { call_at }
 from .text use { in_comment_or_string }
+from .fixes use { fixes_for, packages_of }
 
-VERSION := "0.9.0"
+VERSION := "0.10.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -32,6 +33,7 @@ struct QuirkServer {
     root: String             // the folder the client opened ("" if it didn't say)
     check: Bool              // publish the compiler's diagnostics (initializationOptions "diagnostics": false: not)
     _dirty: Map              // uri -> true: changed since it was last checked
+    _diags: Map              // uri -> the diagnostics last published for it (their quick fixes)
 
     define __init(self) -> void {
         self.conn = lsp.Connection()
@@ -43,6 +45,7 @@ struct QuirkServer {
         self.root = ""
         self.check = true
         self._dirty = {}
+        self._diags = {}
         self.conn.on_idle = fn() { self.idle() }
         self.conn.on_request = fn(method, params) { return self.request(String(method), params) }
         self.conn.on_notification = fn(method, params) { self.notification(String(method), params) }
@@ -62,6 +65,7 @@ struct QuirkServer {
         if method == "textDocument/references" { return self.references(p) }
         if method == "textDocument/rename" { return self.rename(p) }
         if method == "textDocument/signatureHelp" { return self.signature_help(p) }
+        if method == "textDocument/codeAction" { return self.code_actions(p) }
         throw lsp.ResponseError(-32601, "quirk-ls doesn't do " + method)
     }
 
@@ -110,7 +114,8 @@ struct QuirkServer {
                                  "hoverProvider": true, "definitionProvider": true, "documentSymbolProvider": true,
                                  "completionProvider": {"triggerCharacters": ["."]},
                                  "referencesProvider": true, "renameProvider": true,
-                                 "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]}},
+                                 "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
+                                 "codeActionProvider": {"codeActionKinds": ["quickfix"]}},
                 "serverInfo": {"name": "quirk-ls", "version": VERSION}}
     }
 
@@ -141,7 +146,45 @@ struct QuirkServer {
             self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
             return
         }
+        self._diags[uri] = found
         self.conn.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": found})
+    }
+
+    ---
+    Quick fixes for the diagnostics on the lines asked about (ours, as last
+    published — or the client's, given in `context`): misspelt names, a
+    stdlib module's missing `use` (fixes.quirk).
+    ---
+    define code_actions(self, p: Map) -> List {
+        d: Map = p["textDocument"]
+        uri := String(d["uri"])
+        r: Map = p["range"]
+        a: Map = r["start"]
+        b: Map = r["end"]
+        first: Int = a["line"]
+        last: Int = b["line"]
+        diags := []
+        if self._diags.has(uri) {
+            for x in self._diags[uri] as List { diags.append(x) }
+        }
+        if diags.length() == 0 and p.has("context") and p["context"] != null {
+            c: Map = p["context"]
+            if c.has("diagnostics") { for x in c["diagnostics"] as List { diags.append(x) } }
+        }
+        lines := self.text_of(uri).split("\n")
+        path := uri_path(uri)
+        all := self.symbols(uri)
+        packages := packages_of(self.quirk)
+        out := []
+        for x in diags {
+            dg: Map = x
+            dr: Map = dg["range"]
+            ds: Map = dr["start"]
+            line: Int = ds["line"]
+            if line < first or line > last { continue }
+            for f in fixes_for(dg, uri, lines, all, path, packages) { out.append(f) }
+        }
+        return out
     }
 
     --- The file's text: as the client last sent it, else as saved. ---

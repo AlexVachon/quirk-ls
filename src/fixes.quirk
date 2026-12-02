@@ -1,0 +1,158 @@
+// Quick fixes (textDocument/codeAction) for what the compiler found:
+//   - a misspelt name: "Change to 'count'" — the compiler's suggestions, else
+//     the names in reach (and the builtins) two letters or less away;
+//   - a stdlib module used without its `use` (`fs.join(...)`): "Add `use fs`",
+//     after the file's last `use` / `from` line.
+use fs
+use sys
+from .symbols use { Symbol }
+from .complete use { name_items }
+
+_BUILTINS := ["print", "input", "sleep", "type", "len", "range", "String", "Int", "Double", "Bool", "List", "Map", "Set"]
+
+---
+The fixes for diagnostic `d` (an LSP Diagnostic of ours: its `data` the
+compiler's suggestions) in the file at `uri` (`lines` its text, `symbols`
+what it declares and imports; `packages` the stdlib's folder): LSP
+CodeActions, the likeliest first.
+---
+define fixes_for(d: Map, uri: String, lines: List, symbols: List, path: String, packages: String) -> List {
+    out := []
+    msg := String(d["message"])
+    pre := "undefined variable or function '"
+    if not msg.startswith(pre) { return out }
+    name := msg.substring(pre.length(), msg.length())
+    if name.endswith("'") { name = name.substring(0, name.length() - 1) }
+    r: Map = d["range"]
+    st: Map = r["start"]
+    line: Int = st["line"]
+    // A stdlib module used through a dot: its `use`.
+    en: Map = r["end"]
+    after := Int(en["character"])
+    text := line < lines.length() ? String(lines[line]) : ""
+    if after < text.length() and text[after] == "." and packages != "" and fs.is_dir(fs.join(packages, name)) {
+        at := use_line(lines)
+        out.append(_action("Add `use " + name + "`", d, uri, at, 0, at, 0, "use " + name + "\n", true))
+    }
+    // A misspelling: the compiler's own suggestions, else the closest names.
+    picks := []
+    if d.has("data") and d["data"] != null {
+        data: Map = d["data"]
+        if data.has("suggestions") {
+            for s in data["suggestions"] as List { picks.append(String(s)) }
+        }
+    }
+    // (no guessed spelling when it's a module missing its use: that's the fix)
+    if picks.length() == 0 and out.length() == 0 {
+        names := []
+        for x in name_items(symbols, path, line) {
+            it: Map = x
+            if it.has("kind") and Int(it["kind"]) == 14 { continue }          // (a keyword: never what a name meant)
+            names.append(String(it["label"]))
+        }
+        for b in _BUILTINS { names.append(String(b)) }
+        picks = closest(name, names)
+    }
+    first := out.length() == 0
+    for p in picks {
+        out.append(_action("Change to '" + String(p) + "'", d, uri, line, Int(st["character"]), line, after, String(p), first))
+        first = false
+    }
+    return out
+}
+
+define _action(title: String, d: Map, uri: String, l1: Int, c1: Int, l2: Int, c2: Int, text: String, preferred: Bool) -> Map {
+    edit := {"range": {"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}}, "newText": text}
+    changes := {}
+    changes[uri] = [edit]
+    return {"title": title, "kind": "quickfix", "diagnostics": [d], "isPreferred": preferred, "edit": {"changes": changes}}
+}
+
+---
+Where a new `use` line goes: after the last `use` / `from` line at the
+file's top, else after its first lines of comments and docstrings.
+---
+define use_line(lines: List) -> Int {
+    last := -1
+    in_doc := false
+    first_code := -1
+    for i: Int in 0..lines.length() {
+        t := String(lines[i]).trim()
+        if t == "---" {
+            in_doc = not in_doc
+            continue
+        }
+        if in_doc or t == "" or t.startswith("//") or (t.startswith("---") and t.endswith("---") and t.length() > 6) { continue }
+        if t.startswith("use ") or t.startswith("from ") {
+            last = i
+            continue
+        }
+        first_code = i
+        break
+    }
+    if last >= 0 { return last + 1 }
+    return first_code >= 0 ? first_code : 0
+}
+
+--- The names of `names` closest to `word` (two edits away at most, one for a short word), the closest first, at most 3. ---
+define closest(word: String, names: List) -> List {
+    most := word.length() <= 4 ? 1 : 2
+    scored := []
+    seen := {}
+    for x in names {
+        n := String(x)
+        if n == word or seen.has(n) { continue }
+        seen[n] = true
+        diff := n.length() - word.length()
+        if diff > most or diff < -most { continue }
+        dist := edit_distance(word, n)
+        if dist <= most { scored.append([dist, n]) }
+    }
+    scored.sort(fn(a, b) {
+        x: List = a
+        y: List = b
+        if Int(x[0]) != Int(y[0]) { return Int(x[0]) - Int(y[0]) }
+        return String(x[1]) < String(y[1]) ? -1 : 1
+    })
+    out := []
+    for x in scored {
+        p: List = x
+        if out.length() < 3 { out.append(String(p[1])) }
+    }
+    return out
+}
+
+--- How many letters to change, add or take out to make `a` into `b` (Levenshtein's; a swap of two neighbours counts one). ---
+define edit_distance(a: String, b: String) -> Int {
+    n := a.length()
+    m := b.length()
+    prev2 := []
+    prev := []
+    for j: Int in 0..(m + 1) { prev.append(j) }
+    for i: Int in 1..(n + 1) {
+        cur := [i]
+        for j: Int in 1..(m + 1) {
+            cost := a[i - 1] == b[j - 1] ? 0 : 1
+            v := Int(prev[j]) + 1
+            if Int(cur[j - 1]) + 1 < v { v = Int(cur[j - 1]) + 1 }
+            if Int(prev[j - 1]) + cost < v { v = Int(prev[j - 1]) + cost }
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1] and Int(prev2[j - 2]) + 1 < v { v = Int(prev2[j - 2]) + 1 }
+            cur.append(v)
+        }
+        prev2 = prev
+        prev = cur
+    }
+    return Int(prev[m])
+}
+
+--- The stdlib's folder (its modules: fs, ui...) of the compiler `quirk` ("": not known). ---
+define packages_of(quirk: String) -> String {
+    if quirk != "quirk" {
+        p := fs.join(fs.dirname(fs.dirname(quirk)), "packages")
+        if fs.is_dir(p) { return p }
+    }
+    home := sys.env("QUIRK_HOME")
+    if home == "" { home = fs.join(sys.env(sys.platform() == "win32" ? "USERPROFILE" : "HOME"), ".quirk") }
+    p := fs.join(home, "packages")
+    return fs.is_dir(p) ? p : ""
+}

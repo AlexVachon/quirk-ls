@@ -1,0 +1,14 @@
+use test
+from src.fixes use { edit_distance, closest, use_line }
+
+define test_closest_and_use_line() -> void {
+    test.assert_eq(edit_distance("prnt", "print"), 1)
+    test.assert_eq(edit_distance("cuont", "count"), 1)             // (two letters swapped: one)
+    test.assert_eq(edit_distance("abc", "xyz"), 3)
+    test.assert_eq(closest("prnt", ["print", "parent", "pint", "x"]), ["pint", "print"])
+    test.assert_eq(closest("lenght", ["length", "len", "light"]), ["length", "light"])      // (a swap: 1; light: 2)
+    // After the last use / from at the top; else after the leading comments and docstrings.
+    test.assert_eq(use_line(["// a", "use ui", "from .x use { y }", "", "define f() {}"]), 3)
+    test.assert_eq(use_line(["---", "Doc.", "---", "define f() {}"]), 3)
+    test.assert_eq(use_line(["define f() {}"]), 0)
+}

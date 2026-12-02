@@ -363,3 +363,60 @@ define test_signature_help() -> void {
     test.assert_true(_ask(c, "textDocument/signatureHelp", _at(uri, 13, 4)) == null)
     c.close()
 }
+
+define _titles(r: Any) -> List {
+    out := []
+    if r == null { return out }
+    for x in r as List {
+        a: Map = x
+        out.append(String(a["title"]))
+    }
+    return out
+}
+
+define test_quick_fixes() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    answer: Map = _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    caps: Map = answer["capabilities"]
+    test.assert_true(caps.has("codeActionProvider"))
+    c.notify("initialized", {})
+    bad := "define main() -> void {\n    x := fs.join(\"a\", \"b\")\n    prnt(x)\n    count := 1\n    print(cuont)\n}\n"
+    said := []
+    c.on_notification = fn(method, params) {
+        if String(method) == "textDocument/publishDiagnostics" { said.append(params) }
+    }
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": bad}})
+    _ask(c, "textDocument/hover", _at(uri, 0, 8))                 // (an answer: what came before it is done)
+    _wait_for(c, fn() { return said.length() > 0 })
+    // A module used without its use: the use added after the file's top.
+    r := _ask(c, "textDocument/codeAction", {"textDocument": {"uri": uri}, "range": _range_at(1), "context": {"diagnostics": []}})
+    test.assert_eq(_titles(r), ["Add `use fs`"])
+    fix: Map = (r as List)[0]
+    edit: Map = fix["edit"]
+    changes: Map = edit["changes"]
+    edits: List = changes[uri]
+    e0: Map = edits[0]
+    test.assert_eq(String(e0["newText"]), "use fs\n")
+    // A misspelt builtin: the closest names; the compiler's own suggestion.
+    test.assert_true(_titles(_ask(c, "textDocument/codeAction", {"textDocument": {"uri": uri}, "range": _range_at(2), "context": {"diagnostics": []}})).count("Change to 'print'") == 1)
+    test.assert_eq(_titles(_ask(c, "textDocument/codeAction", {"textDocument": {"uri": uri}, "range": _range_at(4), "context": {"diagnostics": []}})), ["Change to 'count'"])
+    // A line without a problem: none.
+    test.assert_eq(_titles(_ask(c, "textDocument/codeAction", {"textDocument": {"uri": uri}, "range": _range_at(3), "context": {"diagnostics": []}})), [])
+    _ask(c, "shutdown", null)
+    c.close()
+}
+
+define _range_at(line: Int) -> Map {
+    return {"start": {"line": line, "character": 0}, "end": {"line": line, "character": 0}}
+}
+
+define _wait_for(c: lsp.Client, done: Callable) -> void {
+    tries := 0
+    while not done() and tries < 3000 {
+        c.poll()
+        sleep(10)
+        tries = tries + 1
+    }
+}
