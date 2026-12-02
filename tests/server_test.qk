@@ -420,3 +420,29 @@ define _wait_for(c: lsp.Client, done: Callable) -> void {
         tries = tries + 1
     }
 }
+
+define test_document_highlight() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    uri := String(s[1])
+    answer: Map = _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    caps: Map = answer["capabilities"]
+    test.assert_true(caps.has("documentHighlightProvider"))
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": SAMPLE}})
+    // On helper's call: its declaration and the call, in this file.
+    r := _ask(c, "textDocument/documentHighlight", _at(uri, 17, 11))
+    lines := []
+    for x in r as List {
+        h: Map = x
+        rg: Map = h["range"]
+        st: Map = rg["start"]
+        lines.append(Int(st["line"]))
+    }
+    lines.sort(fn(a, b) { return Int(a) - Int(b) })
+    test.assert_eq(lines, [11, 17])
+    // In a comment: none.
+    test.assert_eq((_ask(c, "textDocument/documentHighlight", _at(uri, 9, 3)) as List).length(), 0)
+    _ask(c, "shutdown", null)
+    c.close()
+}

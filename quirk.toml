@@ -1,5 +1,5 @@
 name          = "quirk-ls"
-version       = "0.10.0"
+version       = "0.11.0"
 description   = "A language server for Quirk, written in Quirk: diagnostics, hover, go to definition, the outline, completion, references and rename from the compiler (quirk --symbols-json) and the sources, for any editor that speaks the Language Server Protocol."
 license       = "MIT"
 quirk-version = ">=7.80.0"

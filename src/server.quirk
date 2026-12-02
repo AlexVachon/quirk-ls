@@ -16,7 +16,7 @@ from .signature use { call_at }
 from .text use { in_comment_or_string }
 from .fixes use { fixes_for, packages_of }
 
-VERSION := "0.10.0"
+VERSION := "0.11.0"
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -66,6 +66,7 @@ struct QuirkServer {
         if method == "textDocument/rename" { return self.rename(p) }
         if method == "textDocument/signatureHelp" { return self.signature_help(p) }
         if method == "textDocument/codeAction" { return self.code_actions(p) }
+        if method == "textDocument/documentHighlight" { return self.document_highlight(p) }
         throw lsp.ResponseError(-32601, "quirk-ls doesn't do " + method)
     }
 
@@ -115,7 +116,8 @@ struct QuirkServer {
                                  "completionProvider": {"triggerCharacters": ["."]},
                                  "referencesProvider": true, "renameProvider": true,
                                  "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
-                                 "codeActionProvider": {"codeActionKinds": ["quickfix"]}},
+                                 "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+                                 "documentHighlightProvider": true},
                 "serverInfo": {"name": "quirk-ls", "version": VERSION}}
     }
 
@@ -447,6 +449,25 @@ struct QuirkServer {
             col: Int = u[2]
             if not with_decl and same_file(path, decl.path) and line == decl.line and col == decl.col { continue }
             out.append({"uri": self._uri_for(path), "range": _range(line, col, col + decl.name.length())})
+        }
+        return out
+    }
+
+    --- The uses of the name at `p` in its own file (the editor shades them as the cursor moves). ---
+    define document_highlight(self, p: Map) -> List {
+        got := self._resolve(p)
+        if got == null { return [] }
+        decl: Symbol = got[0]
+        d: Map = p["textDocument"]
+        path := uri_path(String(d["uri"]))
+        out := []
+        for x in find_uses(decl, [path], fn(f) { return self.symbols(self._uri_for(String(f))) },
+                           fn(f) { return self._lines_of(String(f)) }, fn(f) { return self.usages(self._uri_for(String(f))) }) {
+            u: List = x
+            if not same_file(String(u[0]), path) { continue }
+            line: Int = u[1]
+            col: Int = u[2]
+            out.append({"range": _range(line, col, col + decl.name.length()), "kind": 1})
         }
         return out
     }
