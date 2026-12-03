@@ -5,6 +5,7 @@
 // top-level names, what it imports) and the keywords.
 use fs
 from .symbols use { Symbol, own, resolve, signature, same_file }
+from .modules use { imports_of, module_files, module_names, parents_of, trailing_name }
 
 KEYWORDS := ["define", "struct", "enum", "interface", "return", "if", "elif", "else", "while", "for", "in",
              "break", "continue", "try", "catch", "throw", "match", "case", "use", "from", "and", "or", "not",
@@ -116,11 +117,20 @@ The suggestions at the end of `prefix` (the line up to the cursor) of the
 file at `path` (line `line`): LSP CompletionItems. `lines_of(path)` gives
 a file's lines (the open text for an open file).
 ---
-define complete(symbols: List, path: String, line: Int, prefix: String, lines_of: Callable) -> List {
+define complete(symbols: List, path: String, line: Int, prefix: String, lines_of: Callable, usages: Any = null) -> List {
     // The word being typed, and what's before it.
     a := prefix.length()
     while a > 0 and _name_char(prefix[a - 1]) { a = a - 1 }
     if a > 0 and prefix[a - 1] == "." {
+        // A module's names: "ui." (a local of that name wins).
+        alias := trailing_name(prefix.substring(0, a - 1))
+        if alias != "" {
+            imports := imports_of(lines_of(path))
+            local := resolve(symbols, path, alias, line, false)
+            if imports.has(alias) and (local == null or (local.kind != "variable" and local.kind != "parameter")) {
+                return module_items(symbols, module_files(symbols, usages, String(imports[alias]), path), lines_of)
+            }
+        }
         t := receiver_type(symbols, path, line, prefix.substring(0, a - 1), lines_of)
         return t != "" ? member_items(symbols, t, path, lines_of) : []
     }
@@ -192,15 +202,37 @@ define _enclosing_struct(symbols: List, path: String, line: Int) -> String {
     return best
 }
 
---- The members of the struct (or enum) named `name`: where it's declared, read. ---
-define members_of(symbols: List, name: String, lines_of: Callable) -> List {
+---
+The members of the struct (or enum) named `name`: where it's declared,
+read — its own, then what it gets from the structs it builds on
+(`struct PillButton : ui.Button`: Button's, Widget's...).
+---
+define members_of(symbols: List, name: String, lines_of: Callable, depth: Int = 0) -> List {
     for x in symbols {
         s: Symbol = x
         if s.name == name and s.scope == "module" and (s.kind == "struct" or s.kind == "interface" or s.kind == "enum") {
-            return members_in(lines_of(s.path), s.line)
+            lines: List = lines_of(s.path)
+            out := members_in(lines, s.line)
+            if depth < 8 {
+                for p in parents_of(lines, s.line) {
+                    if String(p) != name { out.append_all(members_of(symbols, String(p), lines_of, depth + 1)) }
+                }
+            }
+            return out
         }
     }
     return []
+}
+
+--- A module's names (in `files`) as completion items: its structs and functions, its externs. ---
+define module_items(symbols: List, files: List, lines_of: Callable) -> List {
+    out := []
+    for x in module_names(symbols, files, lines_of) {
+        s: Symbol = x
+        kind := s.kind == "source" ? 3 : _kind(s.kind)
+        out.append({"label": s.name, "kind": kind, "detail": signature(symbols, s), "sortText": (kind == 22 ? "0" : "1") + s.name})
+    }
+    return out
 }
 
 define member_items(symbols: List, type_name: String, path: String, lines_of: Callable) -> List {

@@ -446,3 +446,51 @@ define test_document_highlight() -> void {
     _ask(c, "shutdown", null)
     c.close()
 }
+
+BASE := "--- A base. ---\nstruct Base {\n    name: String\n    define hello(self) -> String { return self.name }\n}\n\ndefine helper() -> Int { return 1 }\n\ndefine _hidden() -> Int { return 2 }\n"
+CHILD := "use .w\nuse ui\n\nstruct Child : w.Base {\n    size: Int\n    define go(self) -> void {\n        print(self.size)\n    }\n}\n\nstruct Pill : ui.Button {}\n"
+
+// Modules and parents: a module's names after "w." / "ui.", a struct's
+// members with its parent's (`: w.Base`), definition and hover on the
+// parent in the header and on a `use` line's module — and completion in a
+// file opened with a half-typed line (it never compiled).
+define test_modules_and_parents() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    path := String(s[2])
+    dir := fs.dirname(path)
+    fs.write_text(fs.join(dir, "w.qk"), BASE)
+    uri := String(s[1])
+    _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    c.notify("initialized", {})
+    half := CHILD.replace("        print(self.size)", "        self.")
+    fs.write_text(path, half)
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": half}})
+    got := _labels(_ask(c, "textDocument/completion", _at(uri, 6, 13)))
+    test.assert_eq(got[0:2], ["size", "go"])                             // (its own first)
+    test.assert_true(got.count("name") == 1 and got.count("hello") == 1, String(got))
+    // A module's names: its structs and functions, not its private ones.
+    other := CHILD.replace("        print(self.size)", "        w.")
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": other}]})
+    got = _labels(_ask(c, "textDocument/completion", _at(uri, 6, 10)))
+    test.assert_true(got.count("Base") == 1 and got.count("helper") == 1 and got.count("_hidden") == 0, String(got))
+    other = CHILD.replace("        print(self.size)", "        ui.")
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": other}]})
+    got = _labels(_ask(c, "textDocument/completion", _at(uri, 6, 11)))
+    test.assert_true(got.count("Button") == 1 and got.count("Column") == 1, String(got))
+    // The header's parent and the `use` line's module: definition, hover.
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 4}, "contentChanges": [{"text": CHILD}]})
+    d: Map = _ask(c, "textDocument/definition", _at(uri, 3, 18))
+    test.assert_true(String(d["uri"]).endswith("/w.qk"))
+    rg: Map = d["range"]
+    st: Map = rg["start"]
+    test.assert_eq(Int(st["line"]), 1)
+    test.assert_true(_hover(c, uri, 3, 18).startswith("```quirk\nstruct Base\n```\n---\nA base."))
+    d = _ask(c, "textDocument/definition", _at(uri, 10, 18))
+    test.assert_true(String(d["uri"]).endswith("/ui/controls.quirk"))
+    d = _ask(c, "textDocument/definition", _at(uri, 0, 5))
+    test.assert_true(String(d["uri"]).endswith("/w.qk"))
+    test.assert_true(_hover(c, uri, 1, 5).startswith("```quirk\nmodule ui\n```"))
+    _ask(c, "shutdown", null)
+    c.close()
+}

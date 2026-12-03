@@ -1,0 +1,198 @@
+// What a file's `use` lines bring in, and what a struct's header says it
+// builds on: the names of a module (`ui.` completes to Button, Column...;
+// `ui.Button` in a struct's header goes to its declaration) and the
+// members a struct gets from its parent (`struct PillButton : ui.Button`).
+use fs
+from .symbols use { Symbol, module_file, same_file }
+
+---
+The modules a file uses, by the name its code calls them: {name: module}
+— `use ui` → "ui": "ui", `use encoding.json` → "json": "encoding.json",
+`use a.b as c` → "c": "a.b", `use .widgets` → "widgets": ".widgets".
+---
+define imports_of(lines: List) -> Map {
+    out := {}
+    for x in lines {
+        t := String(x).trim()
+        if not t.startswith("use ") { continue }
+        rest := String(t.substring(4, t.length()).split("//")[0]).trim()
+        module := rest
+        alias := ""
+        at := rest.find(" as ")
+        if at >= 0 {
+            module = rest.substring(0, at).trim()
+            alias = rest.substring(at + 4, rest.length()).trim()
+        } else {
+            alias = rest
+            while alias.startswith(".") { alias = alias.substring(1, alias.length()) }
+            dot := _last_dot(alias)
+            if dot >= 0 { alias = alias.substring(dot + 1, alias.length()) }
+        }
+        if _is_name(alias) and module != "" { out[alias] = module }
+    }
+    return out
+}
+
+---
+The files of the module `module` as the file at `path` uses it: a
+package's (the folder of its index: all its files), a single file's, a
+relative one's (`.widgets`: next to `path`). [] when it can't tell.
+`usages` may be null.
+---
+define module_files(symbols: List, usages: Any, module: String, path: String) -> List {
+    if module.startswith(".") {
+        n := 0
+        while n < module.length() and module[n] == "." { n = n + 1 }
+        base := fs.dirname(path)
+        k := 1
+        while k < n {
+            base = fs.dirname(base)
+            k = k + 1
+        }
+        p := fs.join(base, module.substring(n, module.length()).replace(".", "/"))
+        for ext in [".qk", ".quirk"] {
+            if fs.is_file(p + String(ext)) { return [p + String(ext)] }
+        }
+        if fs.is_dir(p) { return _files_in(p) }
+        return []
+    }
+    used := usages != null ? usages as List : []
+    f := module_file(symbols, used, module)
+    if f == "" { return [] }
+    // A package (its folder has an index, and is named for it — or its src/ is): all its files.
+    dir := fs.dirname(f)
+    last := module
+    dot := _last_dot(last)
+    if dot >= 0 { last = last.substring(dot + 1, last.length()) }
+    named := fs.basename(dir) == last or (fs.basename(dir) == "src" and fs.basename(fs.dirname(dir)) == last)
+    if fs.basename(f).startswith("index.") or (named and (fs.is_file(fs.join(dir, "index.quirk")) or fs.is_file(fs.join(dir, "index.qk")))) {
+        return _files_in(dir)
+    }
+    return [f]
+}
+
+define _files_in(dir: String) -> List {
+    out := []
+    try {
+        for n in fs.list_dir(dir).sort() {
+            name := String(n)
+            if name.endswith(".quirk") or name.endswith(".qk") { out.append(fs.join(dir, name)) }
+        }
+    } catch (Exception) {
+    }
+    return out
+}
+
+---
+The names a module offers (in `files`): its top-level declarations that
+aren't private (`_name`), and its `extern define`s, which --symbols-json
+leaves out (kind "source", `type_name` the line as written).
+---
+define module_names(symbols: List, files: List, lines_of: Callable) -> List {
+    out := []
+    seen := {}
+    for x in symbols {
+        s: Symbol = x
+        if s.scope != "module" or s.name.startswith("_") or s.name.contains("___") or seen.has(s.name) { continue }
+        if s.kind != "function" and s.kind != "struct" and s.kind != "enum" and s.kind != "interface" and s.kind != "variable" and s.kind != "constant" { continue }
+        if not _in(files, s.path) { continue }
+        seen[s.name] = true
+        out.append(s)
+    }
+    for f in files {
+        path := String(f)
+        lines: List = lines_of(path)
+        for i: Int in 0..lines.length() {
+            l := String(lines[i])
+            if not l.startswith("extern define ") { continue }          // (top-level only: not indented)
+            j := 14
+            while j < l.length() and _name_char(l[j]) { j = j + 1 }
+            name := l.substring(14, j)
+            if name == "" or name.startswith("_") or seen.has(name) { continue }
+            seen[name] = true
+            text := l.trim()
+            if text.endswith("{") { text = text.substring(0, text.length() - 1).rstrip() }
+            out.append(Symbol("source", name, "module", path, i, 14, text))
+        }
+    }
+    return out
+}
+
+--- The name `name` of the module in `files` (null: not one of its). ---
+define module_name(symbols: List, files: List, name: String, lines_of: Callable) -> Symbol {
+    for x in module_names(symbols, files, lines_of) {
+        s: Symbol = x
+        if s.name == name { return s }
+    }
+    return null
+}
+
+define _in(files: List, path: String) -> Bool {
+    for f in files {
+        if same_file(String(f), path) { return true }
+    }
+    return false
+}
+
+---
+The structs the struct declared at `line` of `lines` builds on, by name
+(without their module): `struct PillButton : ui.Button {` → ["Button"],
+`struct Box[T] : Base, Shape {` → ["Base", "Shape"].
+---
+define parents_of(lines: List, line: Int) -> List {
+    if line < 0 or line >= lines.length() { return [] }
+    t := String(lines[line]).trim()
+    if not t.startswith("struct ") { return [] }
+    b := t.find("{")
+    head := b >= 0 ? t.substring(0, b) : t
+    br := head.find("[")
+    colon := head.find(":")
+    if br >= 0 and br < colon {                                    // (past the type parameters: Box[T: Shape])
+        close := head.find("]")
+        colon = close >= 0 ? head.substring(close, head.length()).find(":") : -1
+        if colon >= 0 { colon = colon + close }
+    }
+    if colon < 0 { return [] }
+    out := []
+    for x in head.substring(colon + 1, head.length()).split(",") {
+        name := String(x).trim()
+        k := name.find("[")
+        if k >= 0 { name = name.substring(0, k) }
+        dot := _last_dot(name)
+        if dot >= 0 { name = name.substring(dot + 1, name.length()) }
+        if _is_name(name) { out.append(name) }
+    }
+    return out
+}
+
+---
+The name that ends `before` and isn't itself after a "." (`ui` in
+"x := ui"): "" if it doesn't end in a plain name.
+---
+define trailing_name(before: String) -> String {
+    b := before.length()
+    while b > 0 and _name_char(before[b - 1]) { b = b - 1 }
+    if b == before.length() or (b > 0 and before[b - 1] == ".") { return "" }
+    return before.substring(b, before.length())
+}
+
+define _last_dot(s: String) -> Int {
+    i := s.length() - 1
+    while i >= 0 {
+        if s[i] == "." { return i }
+        i = i - 1
+    }
+    return -1
+}
+
+define _is_name(s: String) -> Bool {
+    if s == "" { return false }
+    for i: Int in 0..s.length() {
+        if not _name_char(s[i]) { return false }
+    }
+    return true
+}
+
+define _name_char(c: String) -> Bool {
+    return (c >= "a" and c <= "z") or (c >= "A" and c <= "Z") or (c >= "0" and c <= "9") or c == "_"
+}
