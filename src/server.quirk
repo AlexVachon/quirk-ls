@@ -17,7 +17,12 @@ from .signature use { call_at }
 from .text use { in_comment_or_string }
 from .fixes use { fixes_for, packages_of }
 
-VERSION := "0.12.0"
+VERSION := "0.13.0"
+
+// The requests a newer text makes moot, and their empty answers (the
+// outline isn't one: emptied, it would flicker).
+_STALE := {"textDocument/completion": {"isIncomplete": true, "items": []}, "textDocument/documentHighlight": [],
+           "textDocument/signatureHelp": null, "textDocument/codeAction": [], "textDocument/hover": null}
 
 ---
 The server. `quirk` is the compiler it asks (QUIRK_HOME's, else `quirk`
@@ -35,6 +40,8 @@ struct QuirkServer {
     check: Bool              // publish the compiler's diagnostics (initializationOptions "diagnostics": false: not)
     _dirty: Map              // uri -> true: changed since it was last checked
     _diags: Map              // uri -> the diagnostics last published for it (their quick fixes)
+    _checked: Map            // uri -> [the text, its diagnostics]: what the symbols' run said of it (the idle check's)
+    _parsed: Map             // a line of the compiler's about another file -> its Symbol (an import's: the same each time)
 
     define __init(self) -> void {
         self.conn = lsp.Connection()
@@ -47,6 +54,8 @@ struct QuirkServer {
         self.check = true
         self._dirty = {}
         self._diags = {}
+        self._checked = {}
+        self._parsed = {}
         self.conn.on_idle = fn() { self.idle() }
         self.conn.on_request = fn(method, params) { return self.request(String(method), params) }
         self.conn.on_notification = fn(method, params) { self.notification(String(method), params) }
@@ -59,6 +68,10 @@ struct QuirkServer {
     define request(self, method: String, params: Any) -> Any {
         if method == "initialize" { return self.initialize(params) }
         p: Map = params
+        // Asked about a text that's since changed (its didChange read, not
+        // handled yet): answered empty at once — the client asks again for
+        // the new one — rather than the compiler run for a text gone.
+        if _STALE.has(method) and self._changed_since(p) { return _STALE[method] }
         if method == "textDocument/hover" { return self.hover(p) }
         if method == "textDocument/definition" { return self.definition(p) }
         if method == "textDocument/documentSymbol" { return self.document_symbols(p) }
@@ -95,6 +108,7 @@ struct QuirkServer {
             self._symbols.remove(String(d["uri"]))
             self._good.remove(String(d["uri"]))
             self._dirty.remove(String(d["uri"]))
+            self._checked.remove(String(d["uri"]))
             if self.check { self.conn.notify("textDocument/publishDiagnostics", {"uri": String(d["uri"]), "diagnostics": []}) }
         }
     }
@@ -132,37 +146,20 @@ struct QuirkServer {
         self._dirty = {}
         for u in uris {
             uri := String(u)
-            if self.docs.has(uri) {
-                self.publish(uri)
-                // (it compiles: what it declares read now — the last good
-                // version a half-typed line's completion goes by)
-                if not self._has_errors(uri) { self.symbols(uri) }
-            }
+            if self.docs.has(uri) { self.publish(uri) }
         }
-    }
-
-    define _has_errors(self, uri: String) -> Bool {
-        if not self._diags.has(uri) { return true }
-        for x in self._diags[uri] as List {
-            d: Map = x
-            if d["severity"] == 1 { return true }
-        }
-        return false
     }
 
     --- Check the file at `uri` now and tell the client what's wrong in it. ---
     define publish(self, uri: String) -> void {
+        // (One run of the compiler for both: the symbols' says what's wrong
+        // too — and, the file compiling, it's the last good version read.)
         text := self.text_of(uri)
-        path := uri_path(uri)
-        found := []
-        try {
-            r := process.run([self.quirk, "--check", "--diagnostics-json", "--stdin-source", path], input=text != "" ? text : "\n",
-                             cwd=fs.dirname(path), timeout_ms=30000)
-            found = diagnostics_of(r.stdout, path, text)
-        } catch (e: Exception) {
-            self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
-            return
-        }
+        self.symbols(uri)
+        if not self._checked.has(uri) { return }                     // (the compiler couldn't run)
+        kept: List = self._checked[uri]
+        if String(kept[0]) != text { return }
+        found: List = kept[1]
         self._diags[uri] = found
         self.conn.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": found})
     }
@@ -214,6 +211,21 @@ struct QuirkServer {
         }
     }
 
+    // A newer text of the request's file waiting in what's been read.
+    define _changed_since(self, p: Map) -> Bool {
+        if not p.has("textDocument") or type(p["textDocument"]) != "Map" { return false }
+        d: Map = p["textDocument"]
+        uri := String(d["uri"])
+        for x in self.conn.queued() {
+            m: Map = x
+            if not m.has("method") or String(m["method"]) != "textDocument/didChange" or not m.has("params") { continue }
+            q: Map = m["params"]
+            qd: Map = q["textDocument"]
+            if String(qd["uri"]) == uri { return true }
+        }
+        return false
+    }
+
     --- What the file at `uri` declares (and imports), from the compiler; kept until its text changes. ---
     define symbols(self, uri: String) -> List {
         text := self.text_of(uri)
@@ -225,11 +237,13 @@ struct QuirkServer {
         found := []
         try {
             // (Never an empty input: the compiler would read this server's own stdin.)
-            r := process.run([self.quirk, "--symbols-json", "--stdin-source", path], input=text != "" ? text : "\n",
-                             cwd=fs.dirname(path), timeout_ms=15000)
-            found = parse_symbols(r.stdout, path, text)
+            r := process.run([self.quirk, "--symbols-json", "--diagnostics-json", "--stdin-source", path], input=text != "" ? text : "\n",
+                             cwd=fs.dirname(path), timeout_ms=30000)
+            if self._parsed.length() > 200000 { self._parsed = {} }
+            found = parse_symbols(r.stdout, path, text, self._parsed)
             compiled := own(found, path).length() > 0
-            self._usages[uri] = [text, compiled ? parse_usages(r.stdout, path) : null]
+            self._usages[uri] = [text, compiled ? parse_usages(r.stdout, path, self._parsed) : null]
+            self._checked[uri] = [text, diagnostics_of(r.stdout, path, text)]
         } catch (e: Exception) {
             self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
         }
@@ -276,7 +290,7 @@ struct QuirkServer {
         try {
             r := process.run([self.quirk, "--symbols-json", "--stdin-source", path], input=text != "" ? text : "\n",
                              cwd=fs.dirname(path), timeout_ms=15000)
-            found := parse_symbols(r.stdout, path, text)
+            found := parse_symbols(r.stdout, path, text, self._parsed)
             if own(found, path).length() > 0 {
                 self._good[uri] = found
                 return found
@@ -482,7 +496,18 @@ struct QuirkServer {
     define document_symbols(self, p: Map) -> List {
         d: Map = p["textDocument"]
         uri := String(d["uri"])
-        mine := own(self.symbols(uri), uri_path(uri))
+        // (its text since changed: the outline last had, the compiler not run for a text gone)
+        all: List = null
+        if self._changed_since(p) {
+            if self._symbols.has(uri) {
+                kept: List = self._symbols[uri]
+                all = kept[1]
+            } elif self._good.has(uri) {
+                all = self._good[uri]
+            }
+        }
+        if all == null { all = self.symbols(uri) }
+        mine := own(all, uri_path(uri))
         out := []
         by := {}
         for x in mine {

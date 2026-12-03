@@ -16,7 +16,7 @@ define diagnostics_of(out: String, path: String, text: String) -> List {
     found := []
     for x in out.split("\n") {
         l := String(x).trim()
-        if not l.startswith("{") { continue }
+        if not l.startswith("{\"level\"") { continue }                   // (a symbol's line: --symbols-json's)
         m: Map = json.loads(l)
         if not m.has("level") or not m.has("msg") { continue }
         file := m.has("path") ? String(m["path"]) : path

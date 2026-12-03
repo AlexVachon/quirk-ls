@@ -43,16 +43,23 @@ The declarations of the compiler's `--symbols-json` output for a file at
 aren't symbols (diagnostics) are left out. The compiler puts a field at its
 struct's line: `text` (the file's) finds the field's own line.
 ---
-define parse_symbols(out: String, path: String, text: String) -> List {
+define parse_symbols(out: String, path: String, text: String, cache: Map = null) -> List {
+    // (`cache`: a line about another file -> its Symbol, kept between runs —
+    // an import's thousands of lines are the same each time: read once.)
     dir := fs.dirname(path)
     lines := text.split("\n")
     result := []
     for x in out.split("\n") {
         line := String(x).trim()
-        if not line.startswith("{") { continue }
+        if not line.startswith("{\"kind\"") or line.startswith("{\"kind\":\"usage\"") { continue }      // (a use: parse_usages')
+        if cache != null and cache.has(line) {
+            kept := cache[line]
+            if kept != null { result.append(kept) }
+            continue
+        }
         m: Map = json.loads(line)
         if not m.has("kind") or not m.has("name") { continue }
-        if String(m["kind"]) == "usage" { continue }   // (where a name is used, not declared: not a declaration)
+        if String(m["kind"]) == "usage" { continue }   // (where a name is used, not declared: not a declaration — parse_usages')
         file := m.has("file") ? String(m["file"]) : path
         if not file.startswith("/") and not (file.length() > 1 and file[1] == ":") { file = fs.join(dir, file) }
         l: Int = m["line"]
@@ -61,6 +68,7 @@ define parse_symbols(out: String, path: String, text: String) -> List {
         s := Symbol(String(m["kind"]), String(m["name"]), String(m["scope"]), file, l - 1, c - 1, tn)
         if s.kind == "field" and same_file(file, path) { _place_field(s, lines) }
         result.append(s)
+        if cache != null and not same_file(file, path) { cache[line] = s }
     }
     return result
 }
@@ -225,7 +233,7 @@ refers to: a local of the function `scope`, a top-level name, a field or
 method of the struct `type_name`), at the name's own place. An older
 compiler's (no `ref`) are left out: then there are none.
 ---
-define parse_usages(out: String, path: String) -> List {
+define parse_usages(out: String, path: String, cache: Map = null) -> List {
     // (7.84.0: "import" — a module's name, `type_name` the module — and a
     // name used through its module: "module", `type_name` the module,
     // `decl_file` the file declaring it.)
@@ -234,6 +242,11 @@ define parse_usages(out: String, path: String) -> List {
     for x in out.split("\n") {
         line := String(x).trim()
         if not line.startswith("{\"kind\":\"usage\"") { continue }
+        key := "u" + line                                  // (not a declaration's: kept apart in `cache`)
+        if cache != null and cache.has(key) {
+            result.append(cache[key])
+            continue
+        }
         m: Map = json.loads(line)
         if not m.has("ref") { continue }
         file := m.has("file") ? String(m["file"]) : path
@@ -244,6 +257,7 @@ define parse_usages(out: String, path: String) -> List {
         u := Symbol(String(m["ref"]), String(m["name"]), String(m["scope"]), file, l - 1, c - 1, owner)
         if m.has("decl_file") { u.decl_file = String(m["decl_file"]) }
         result.append(u)
+        if cache != null and not same_file(file, path) { cache[key] = u }
     }
     return result
 }
