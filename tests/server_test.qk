@@ -494,3 +494,53 @@ define test_modules_and_parents() -> void {
     _ask(c, "shutdown", null)
     c.close()
 }
+
+PILL := "use ui\nuse window\n\nstruct PillButton : ui.Button {\n    \n}\n"
+
+// In a struct's body: `define` and the parent's methods to override (its
+// module's types as this file writes them: ui.Theme) — not every name.
+// In a method: the names in reach — a module's names through it (ui.),
+// not bare.
+define test_struct_body_and_names_in_reach() -> void {
+    s := _start()
+    c: lsp.Client = s[0]
+    path := String(s[2])
+    uri := String(s[1])
+    fs.write_text(path, PILL)
+    _ask(c, "initialize", {"processId": null, "rootUri": null, "capabilities": {}})
+    c.notify("initialized", {})
+    c.notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "quirk", "version": 1, "text": PILL}})
+    r: Map = _ask(c, "textDocument/completion", _at(uri, 4, 4))
+    got := _labels(r)
+    test.assert_true(got.count("define") == 1 and got.count("draw") == 1 and got.count("measure") == 1, String(got))
+    test.assert_eq(got.count("Column"), 0)
+    test.assert_eq(got.count("print"), 0)
+    for x in r["items"] as List {
+        it: Map = x
+        if String(it["label"]) == "draw" {
+            test.assert_eq(String(it["insertText"]), "define draw(self, win: window.Window, t: ui.Theme) -> void {\n\t$0\n}")
+            test.assert_eq(Int(it["insertTextFormat"]), 2)
+        }
+    }
+    // After a typed `define`: the same, without it.
+    half := PILL.replace("    \n", "    define dr\n")
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": half}]})
+    r = _ask(c, "textDocument/completion", _at(uri, 4, 13))
+    for x in r["items"] as List {
+        it: Map = x
+        if String(it["label"]) == "draw" { test.assert_true(String(it["insertText"]).startswith("draw(self, win: window.Window")) }
+    }
+    test.assert_eq(_labels(r).count("define"), 0)
+    // In a method: the modules, the file's names, the prelude's, builtins — not ui's names bare.
+    body := PILL.replace("    \n", "    define go(self) -> void {\n        p\n    }\n")
+    c.notify("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": body}]})
+    got = _labels(_ask(c, "textDocument/completion", _at(uri, 5, 9)))
+    for want in ["ui", "window", "PillButton", "print", "String", "List", "self", "return"] {
+        test.assert_true(got.count(String(want)) == 1, String(want) + " missing: " + String(got))
+    }
+    for not_here in ["Column", "Button", "Theme", "open", "read_text"] {
+        test.assert_eq(got.count(String(not_here)), 0)
+    }
+    _ask(c, "shutdown", null)
+    c.close()
+}

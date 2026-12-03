@@ -34,6 +34,28 @@ define imports_of(lines: List) -> Map {
 }
 
 ---
+The names a file takes from modules by name: `from ui use { Button,
+Column }` → {"Button": true, "Column": true} (an `as` name too).
+---
+define taken_names(lines: List) -> Map {
+    out := {}
+    for x in lines {
+        t := String(x).trim()
+        if not t.startswith("from ") or not t.contains(" use ") { continue }
+        a := t.find("{")
+        b := t.find("}")
+        if a < 0 or b < a { continue }
+        for y in t.substring(a + 1, b).split(",") {
+            name := String(y).trim()
+            at := name.find(" as ")
+            if at >= 0 { name = name.substring(at + 4, name.length()).trim() }
+            if _is_name(name) { out[name] = true }
+        }
+    }
+    return out
+}
+
+---
 The files of the module `module` as the file at `path` uses it: a
 package's (the folder of its index: all its files), a single file's, a
 relative one's (`.widgets`: next to `path`). [] when it can't tell.
@@ -161,6 +183,61 @@ define parents_of(lines: List, line: Int) -> List {
         dot := _last_dot(name)
         if dot >= 0 { name = name.substring(dot + 1, name.length()) }
         if _is_name(name) { out.append(name) }
+    }
+    return out
+}
+
+---
+The structs the struct at `line` builds on as its header writes them:
+`struct PillButton : ui.Button {` → ["ui.Button"].
+---
+define parent_refs(lines: List, line: Int) -> List {
+    if line < 0 or line >= lines.length() { return [] }
+    t := String(lines[line]).trim()
+    b := t.find("{")
+    head := b >= 0 ? t.substring(0, b) : t
+    colon := head.find(":")
+    br := head.find("[")
+    if br >= 0 and br < colon {
+        close := head.find("]")
+        colon = close >= 0 ? head.substring(close, head.length()).find(":") : -1
+        if colon >= 0 { colon = colon + close }
+    }
+    if colon < 0 { return [] }
+    out := []
+    for x in head.substring(colon + 1, head.length()).split(",") {
+        name := String(x).trim()
+        k := name.find("[")
+        if k >= 0 { name = name.substring(0, k) }
+        if name != "" { out.append(name) }
+    }
+    return out
+}
+
+---
+`decl` (a declaration written in a module's own source) as a file using
+that module as `alias` writes it: the module's types (`types`) prefixed —
+`t: Theme` → `t: ui.Theme`, `-> List[Widget]` → `-> List[ui.Widget]`.
+---
+define qualified(decl: String, alias: String, types: Map) -> String {
+    out := ""
+    i := 0
+    while i < decl.length() {
+        c := decl[i]
+        if not _name_char(c) {
+            out = out + c
+            i = i + 1
+            continue
+        }
+        j := i
+        while j < decl.length() and _name_char(decl[j]) { j = j + 1 }
+        word := decl.substring(i, j)
+        k := out.length() - 1
+        while k >= 0 and out[k] == " " { k = k - 1 }
+        prev := k >= 0 ? out[k] : ""
+        if types.has(word) and (prev == ":" or prev == ">" or prev == "[" or prev == "|" or prev == "?") { word = alias + "." + word }
+        out = out + word
+        i = j
     }
     return out
 }

@@ -1,6 +1,7 @@
 // A request for a text that has since changed (its didChange read and
-// waiting, Connection.queued()): answered at once, empty — the outline
-// from what was last had — rather than the compiler run for a text gone.
+// waiting, Connection.queued()): answered at once — empty, or (completion,
+// the outline) from what was last had — rather than the compiler run for a
+// text gone.
 use test
 use fs
 from src.server use { QuirkServer }
@@ -18,9 +19,6 @@ define test_stale_requests() -> void {
     at := {"textDocument": {"uri": uri}, "position": {"line": 0, "character": 3}}
     s.conn._batch = [_change(uri)]
     s.conn._next = 0
-    r: Map = s.request("textDocument/completion", at)
-    test.assert_eq((r["items"] as List).length(), 0)
-    test.assert_true(r["isIncomplete"] == true)
     test.assert_eq((s.request("textDocument/documentHighlight", at) as List).length(), 0)
     test.assert_true(s.request("textDocument/hover", at) == null)
     // The outline: the last one had (f), not the compiler's for the newer text (g).
@@ -33,6 +31,21 @@ define test_stale_requests() -> void {
     s.conn._next = 0
     kept: Map = (s.request("textDocument/documentSymbol", outline) as List)[0]
     test.assert_eq(String(kept["name"]), "f")
+    // Completion: from the symbols last had (an editor narrowing an empty
+    // list wouldn't ask again) — here f's, though the newer text has g.
+    s.docs[uri] = "define f() -> Int { return 1 }\n"
+    s.conn._batch = []
+    s.request("textDocument/completion", at)
+    s.docs[uri] = "define g() -> Int { return 2 }\n"
+    s.conn._batch = [_change(uri)]
+    s.conn._next = 0
+    stale: Map = s.request("textDocument/completion", at)
+    had := []
+    for x in stale["items"] as List {
+        it: Map = x
+        had.append(String(it["label"]))
+    }
+    test.assert_true(had.count("f") == 1 and had.count("g") == 0, String(had))
     // Another file's change: not this one's — worked out.
     s.conn._batch = [_change("file://" + fs.join(dir, "other.qk"))]
     s.conn._next = 0

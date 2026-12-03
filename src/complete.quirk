@@ -5,7 +5,11 @@
 // top-level names, what it imports) and the keywords.
 use fs
 from .symbols use { Symbol, own, resolve, signature, same_file }
-from .modules use { imports_of, module_files, module_names, parents_of, trailing_name }
+from .modules use { imports_of, module_files, module_names, parents_of, parent_refs, qualified, trailing_name, taken_names }
+
+// The compiler's own functions (in no module's source).
+BUILTINS := [["print", "define print(value: Any) -> void"], ["type", "define type(value: Any) -> String"],
+             ["str", "define str(value: Any) -> String"], ["exit", "define exit(code: Int) -> void"]]
 
 KEYWORDS := ["define", "struct", "enum", "interface", "return", "if", "elif", "else", "while", "for", "in",
              "break", "continue", "try", "catch", "throw", "match", "case", "use", "from", "and", "or", "not",
@@ -117,10 +121,19 @@ The suggestions at the end of `prefix` (the line up to the cursor) of the
 file at `path` (line `line`): LSP CompletionItems. `lines_of(path)` gives
 a file's lines (the open text for an open file).
 ---
-define complete(symbols: List, path: String, line: Int, prefix: String, lines_of: Callable, usages: Any = null) -> List {
+define complete(symbols: List, path: String, line: Int, prefix: String, lines_of: Callable, usages: Any = null, prelude: List = null) -> List {
     // The word being typed, and what's before it.
     a := prefix.length()
     while a > 0 and _name_char(prefix[a - 1]) { a = a - 1 }
+    // In a struct's body (not a method's): what goes there — `define`, and
+    // the methods it can override from the structs it builds on.
+    lines: List = lines_of(path)
+    head := struct_at(lines, line, prefix.length())
+    if head >= 0 {
+        before := prefix.substring(0, a).trim()
+        if before == "" { return struct_items(symbols, lines, head, lines_of, true) }
+        if before == "define" { return struct_items(symbols, lines, head, lines_of, false) }
+    }
     if a > 0 and prefix[a - 1] == "." {
         // A module's names: "ui." (a local of that name wins).
         alias := trailing_name(prefix.substring(0, a - 1))
@@ -134,7 +147,115 @@ define complete(symbols: List, path: String, line: Int, prefix: String, lines_of
         t := receiver_type(symbols, path, line, prefix.substring(0, a - 1), lines_of)
         return t != "" ? member_items(symbols, t, path, lines_of) : []
     }
-    return name_items(symbols, path, line)
+    return name_items(symbols, path, line, lines_of(path), prelude)
+}
+
+---
+The struct whose body (not one of its methods') the place (`line`, `col`)
+of `lines` is in: its header's line, -1 for none. Braces are counted from
+the top (a string's or a comment's skipped).
+---
+define struct_at(lines: List, line: Int, col: Int) -> Int {
+    stack := []                                       // the line each open brace's block began on
+    in_doc := false
+    for i: Int in 0..lines.length() {
+        if i > line { break }
+        raw := String(lines[i])
+        if raw.trim() == "---" {
+            in_doc = not in_doc
+            continue
+        }
+        if in_doc { continue }
+        end := i == line ? (col < raw.length() ? col : raw.length()) : raw.length()
+        quote := ""
+        j := 0
+        while j < end {
+            c := raw[j]
+            if quote != "" {
+                if c == "\\" {
+                    j = j + 2
+                    continue
+                }
+                if c == quote { quote = "" }
+            } elif c == "\"" or c == "'" {
+                quote = c
+            } elif c == "/" and j + 1 < end and raw[j + 1] == "/" {
+                break
+            } elif c == "{" {
+                stack.append(i)
+            } elif c == "}" and stack.length() > 0 {
+                stack.remove_at(stack.length() - 1)
+            }
+            j = j + 1
+        }
+    }
+    if stack.length() == 0 { return -1 }
+    top: Int = stack[stack.length() - 1]
+    return String(lines[top]).trim().startswith("struct ") ? top : -1
+}
+
+---
+What can be written in the body of the struct declared at line `head`:
+the methods of the structs it builds on that it doesn't have yet, each
+put in whole (`define draw(self, ...) -> void { }`, a snippet: the cursor
+inside) — `with_define` false after a typed `define`; and `define`.
+---
+define struct_items(symbols: List, lines: List, head: Int, lines_of: Callable, with_define: Bool) -> List {
+    out := []
+    have := {}
+    for x in members_in(lines, head) {
+        m: Member = x
+        have[m.name] = true
+    }
+    seen := {}
+    path := ""
+    for x in symbols {
+        sym: Symbol = x
+        if sym.line == head and sym.kind == "struct" and sym.scope == "module" { path = sym.path }
+    }
+    imports := imports_of(lines)
+    for ref in parent_refs(lines, head) {
+        r := String(ref)
+        p := r
+        alias := ""
+        dot := r.length() - 1
+        while dot >= 0 and r[dot] != "." { dot = dot - 1 }
+        if dot >= 0 {
+            alias = r.substring(0, dot)
+            p = r.substring(dot + 1, r.length())
+        }
+        // (the parent's module's types, as this file writes them: ui.Theme)
+        types := {}
+        if alias != "" and imports.has(alias) {
+            for y in module_names(symbols, module_files(symbols, null, String(imports[alias]), path), lines_of) {
+                t: Symbol = y
+                if t.kind == "struct" or t.kind == "enum" or t.kind == "interface" { types[t.name] = true }
+            }
+        }
+        for x in members_of(symbols, p, lines_of) {
+            m: Member = x
+            if m.kind != "method" or have.has(m.name) or seen.has(m.name) { continue }
+            seen[m.name] = true
+            decl := m.detail.startswith("extern ") ? m.detail.substring(7, m.detail.length()) : m.detail
+            if alias != "" { decl = qualified(decl, alias, types) }
+            body := with_define ? decl : decl.substring(7, decl.length())
+            hidden := m.name.startswith("_")
+            out.append({"label": m.name, "kind": 2, "detail": "override " + decl, "filterText": m.name,
+                        "insertText": _snippet_escape(body) + " {\n\t$0\n}", "insertTextFormat": 2,
+                        "sortText": (hidden ? "8" : "1") + m.name})
+        }
+    }
+    if with_define {
+        for k in ["define", "async"] {
+            out.append({"label": String(k), "kind": 14, "sortText": "0" + String(k)})
+        }
+    }
+    return out
+}
+
+// A snippet's literal text: its $, } and \ escaped.
+define _snippet_escape(s: String) -> String {
+    return s.replace("\\", "\\\\").replace("$", "\\$").replace("}", "\\}")
 }
 
 ---
@@ -250,11 +371,15 @@ define member_items(symbols: List, type_name: String, path: String, lines_of: Ca
 }
 
 ---
-The names in reach at `line` of `path`: the locals and parameters of the
-function it's in (declared above), the file's top-level names, what it
-imports (not their private `_names`), the keywords.
+The names in reach at `line` of `path` (its `lines`): the locals and
+parameters of the function it's in (declared above), the file's
+top-level names, the modules it uses (`ui` — their names are `ui.`'s),
+the names it takes from one (`from x use { a }`), the ones every file
+has (`prelude`: what an empty file can use — String, print, sleep...),
+the keywords. Not every name an import declares: those are reached
+through its module.
 ---
-define name_items(symbols: List, path: String, line: Int) -> List {
+define name_items(symbols: List, path: String, line: Int, lines: List = null, prelude: List = null) -> List {
     out := []
     seen := {}
     mine := own(symbols, path)
@@ -277,11 +402,40 @@ define name_items(symbols: List, path: String, line: Int) -> List {
         s: Symbol = x
         if s.scope == "module" { _add(out, seen, s, "1", symbols) }
     }
-    for x in symbols {
-        s: Symbol = x
-        if s.scope == "module" and not same_file(s.path, path) and not s.name.startswith("_") and not s.name.contains("___") {
+    if lines != null {
+        imports := imports_of(lines)
+        for k in imports.keys() {
+            name := String(k)
+            if seen.has(name) { continue }
+            seen[name] = true
+            out.append({"label": name, "kind": 9, "detail": "module " + String(imports[name]), "sortText": "1" + name})
+        }
+        taken := taken_names(lines)
+        for x in symbols {
+            s: Symbol = x
+            if s.scope == "module" and taken.has(s.name) and not same_file(s.path, path) { _add(out, seen, s, "1", symbols) }
+        }
+    }
+    if prelude != null {
+        for x in prelude {
+            s: Symbol = x
             _add(out, seen, s, "2", symbols)
         }
+    } else {
+        // (not known: every import's names, as before)
+        for x in symbols {
+            s: Symbol = x
+            if s.scope == "module" and not same_file(s.path, path) and not s.name.startswith("_") and not s.name.contains("___") {
+                _add(out, seen, s, "2", symbols)
+            }
+        }
+    }
+    for b in BUILTINS {
+        item: List = b
+        name := String(item[0])
+        if seen.has(name) { continue }
+        seen[name] = true
+        out.append({"label": name, "kind": 3, "detail": String(item[1]), "sortText": "2" + name})
     }
     for k in KEYWORDS {
         w := String(k)

@@ -19,9 +19,14 @@ unsaved text on its stdin), asked again only when a file changed:
   `self.` in a method; a chain of fields (`self.items.`); with what it gets
   from the structs it builds on (`struct PillButton : ui.Button`: Button's
   and Widget's). After a module's name (`ui.`, `w.` for `use .w`), the
-  module's structs and functions. Else the names in reach: the function's
-  locals and parameters declared above, the file's top-level names, what it
-  imports (not their `_private` ones), keywords. While a line is half typed
+  module's structs and functions. In a struct's body: `define`, and the
+  methods of the structs it builds on that it can override — each put in
+  whole, the cursor inside (`define draw(self, win: window.Window, t:
+  ui.Theme) -> void { }`). Else the names in reach: the function's locals
+  and parameters declared above, the file's top-level names, the modules
+  it uses (`ui`, whose names come after `ui.`), what it takes by name
+  (`from x use { a }`), what every file has (String, List, print,
+  sleep...), keywords. While a line is half typed
   (`p.` doesn't compile), the last version that compiled stands in — read
   whenever the file compiles; a file opened with a half-typed line is read
   without that line.

@@ -10,18 +10,21 @@ from .symbols use { Symbol, parse_symbols, parse_usages, own, resolve, signature
                     module_file, file_header, trailing_comment, place_field,
                     declared_in_source }
 from .complete use { complete }
-from .modules use { imports_of, module_files, module_name, trailing_name }
+from .modules use { imports_of, module_files, module_name, module_names, trailing_name }
 from .refs use { find_uses, quirk_files, name_problem }
 from .check use { diagnostics_of }
 from .signature use { call_at }
 from .text use { in_comment_or_string }
 from .fixes use { fixes_for, packages_of }
 
-VERSION := "0.13.0"
+VERSION := "0.14.0"
 
 // The requests a newer text makes moot, and their empty answers (the
 // outline isn't one: emptied, it would flicker).
-_STALE := {"textDocument/completion": {"isIncomplete": true, "items": []}, "textDocument/documentHighlight": [],
+// (completion isn't one either: an editor that narrows the list as more is
+// typed, without asking again, would keep an empty one — it's answered from
+// the symbols last had instead.)
+_STALE := {"textDocument/documentHighlight": [],
            "textDocument/signatureHelp": null, "textDocument/codeAction": [], "textDocument/hover": null}
 
 ---
@@ -42,6 +45,7 @@ struct QuirkServer {
     _diags: Map              // uri -> the diagnostics last published for it (their quick fixes)
     _checked: Map            // uri -> [the text, its diagnostics]: what the symbols' run said of it (the idle check's)
     _parsed: Map             // a line of the compiler's about another file -> its Symbol (an import's: the same each time)
+    _prelude: List           // the names every file has (what an empty one can use); null: not read yet
 
     define __init(self) -> void {
         self.conn = lsp.Connection()
@@ -56,6 +60,7 @@ struct QuirkServer {
         self._diags = {}
         self._checked = {}
         self._parsed = {}
+        self._prelude = null
         self.conn.on_idle = fn() { self.idle() }
         self.conn.on_request = fn(method, params) { return self.request(String(method), params) }
         self.conn.on_notification = fn(method, params) { self.notification(String(method), params) }
@@ -270,10 +275,54 @@ struct QuirkServer {
         text := String(lines[line])
         prefix := text.substring(0, col < text.length() ? col : text.length())
         path := uri_path(uri)
-        all := self.symbols(uri)
-        if own(all, path).length() == 0 { all = self._symbols_without(uri, line) }     // (never compiled yet)
-        items := complete(all, path, line, prefix, fn(path) { return self._lines_of(String(path)) }, self.usages(uri))
+        all: List = null
+        uses: Any = null
+        if self._changed_since(p) {
+            // (its text since changed: the symbols last had — the compiler
+            // not run for a text gone, the answer still a full one)
+            if self._symbols.has(uri) {
+                kept: List = self._symbols[uri]
+                all = kept[1]
+            } elif self._good.has(uri) {
+                all = self._good[uri]
+            }
+        }
+        if all == null {
+            all = self.symbols(uri)
+            if own(all, path).length() == 0 { all = self._symbols_without(uri, line) }     // (never compiled yet)
+            uses = self.usages(uri)
+        }
+        items := complete(all, path, line, prefix, fn(path) { return self._lines_of(String(path)) }, uses, self.prelude(path))
         return {"isIncomplete": false, "items": items}
+    }
+
+    ---
+    The names every file has without a `use` (String, List, argv, sleep,
+    File...): what the compiler says an empty file next to `path` can
+    use, read once. Null when it couldn't be asked.
+    ---
+    define prelude(self, path: String) -> List {
+        if self._prelude != null { return self._prelude }
+        try {
+            fake := fs.join(fs.dirname(path), "__quirk_ls_prelude__.qk")
+            r := process.run([self.quirk, "--symbols-json", "--stdin-source", fake], input="\n", cwd=fs.dirname(path), timeout_ms=15000)
+            found := parse_symbols(r.stdout, fake, "\n")
+            files := []
+            for x in found {
+                sym: Symbol = x
+                known := false
+                for f in files {
+                    if same_file(String(f), sym.path) { known = true }
+                }
+                if not known { files.append(sym.path) }
+            }
+            if found.length() == 0 { return null }
+            self._prelude = module_names(found, files, fn(f) { return self._lines_of(String(f)) })
+        } catch (e: Exception) {
+            self.conn.log("quirk-ls: can't run " + self.quirk + ": " + e.message)
+            return null
+        }
+        return self._prelude
     }
 
     ---
