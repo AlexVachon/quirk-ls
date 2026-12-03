@@ -214,8 +214,8 @@ define struct_items(symbols: List, lines: List, head: Int, lines_of: Callable, w
         if sym.line == head and sym.kind == "struct" and sym.scope == "module" { path = sym.path }
     }
     imports := imports_of(lines)
-    for ref in parent_refs(lines, head) {
-        r := String(ref)
+    for written in parent_refs(lines, head) {
+        r := String(written)
         p := r
         alias := ""
         dot := r.length() - 1

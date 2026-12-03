@@ -17,7 +17,7 @@ from .signature use { call_at }
 from .text use { in_comment_or_string }
 from .fixes use { fixes_for, packages_of }
 
-VERSION := "0.14.0"
+VERSION := "0.14.1"
 
 // The requests a newer text makes moot, and their empty answers (the
 // outline isn't one: emptied, it would flicker).
